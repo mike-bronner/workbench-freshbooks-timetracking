@@ -85,7 +85,8 @@ list:
 
 - Billable minutes per hour of agent time (default 20)
 - Idle gap in minutes, above which a pause does not count (default 15)
-- Rounding step in hours, which each line rounds up to (default 0.25)
+- Rounding step in hours, which each line rounds up to (default 0, no step:
+  each line bills its exact share in whole seconds)
 - Timezone that decides the work day (default: follow this machine). When
   `timezone_follows_system` is true, write "follows this machine, now
   `<timezone>`". When it is false, write "pinned to `<timezone>`", and add
@@ -99,7 +100,7 @@ when it differs. Other takes any value.
 
 1. Minutes per AI hour: 20, 15, 30.
 2. Idle gap: 15, 10, 30.
-3. Rounding step: 0.25, 0.1, 0.5.
+3. Rounding step: 0 (no rounding), 0.25, 0.1.
 4. Timezone, always with these two options:
    - "Follow this machine": the description names `system_timezone` and says
      that the work day moves with the machine. Mark it "(current)" when

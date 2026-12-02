@@ -9,6 +9,7 @@ import { commitLogin, lookupRefs, runGh, searchPullRequests, searchQualifier, se
 import { createResolver, parseGithubRemote } from '../lib/collect/resolve.mjs';
 import { readTranscript } from '../lib/collect/sessions.mjs';
 import { loadConfig, normalizeConfig } from '../lib/config.mjs';
+import { planTable } from '../lib/table.mjs';
 import { billableHours, buildRange, estimate, extractRefs, keyFor } from '../lib/estimate.mjs';
 import { isDate, splitAtMidnight, zonedMidnight } from '../lib/time.mjs';
 import { at, config, fakeGh, issue, pr, sandbox } from './lib/fixtures.mjs';
@@ -45,7 +46,7 @@ describe('config', () => {
     const result = normalizeConfig({ authors: ['mikebronner'], timezone: 'America/Phoenix' });
     assert.equal(result.human_minutes_per_ai_hour, 20);
     assert.equal(result.idle_gap_minutes, 15);
-    assert.equal(result.rounding_step_hours, 0.25);
+    assert.equal(result.rounding_step_hours, 0);
     assert.equal(result.timezone, 'America/Phoenix');
   });
 
@@ -60,6 +61,8 @@ describe('config', () => {
     ['an idle gap over a day', { authors: ['a'], idle_gap_minutes: 1441 }],
     ['a string rounding step', { authors: ['a'], rounding_step_hours: '0.25' }],
     ['a rounding step of a fraction of a second', { authors: ['a'], rounding_step_hours: 0.0000001 }],
+    ['a negative rounding step', { authors: ['a'], rounding_step_hours: -0.25 }],
+    ['a null rounding step', { authors: ['a'], rounding_step_hours: null }],
     ['no authors', { authors: [] }],
     ['a missing author list', {}],
     ['a malformed login', { authors: ['bad login'] }],
@@ -88,6 +91,16 @@ describe('hours', () => {
     assert.equal(billableHours(1000, c), 0.25);
     assert.equal(billableHours(0, c), 0);
     assert.equal(billableHours(60 * 60000, config({ human_minutes_per_ai_hour: 60, rounding_step_hours: 0.1 })), 1);
+  });
+
+  it('bills the exact share in whole seconds when the rounding step is 0', () => {
+    const c = config({ human_minutes_per_ai_hour: 15, rounding_step_hours: 0 });
+    assert.equal(normalizeConfig(c).rounding_step_hours, 0);
+    assert.equal(billableHours(60 * 60000, c), 0.25);
+    assert.equal(billableHours(45 * 60000 + 4000, c) * 3600, 676);
+    assert.equal(billableHours(45 * 60000 + 4001, c) * 3600, 677);
+    assert.equal(billableHours(1000, c) * 3600, 1);
+    assert.equal(billableHours(0, c), 0);
   });
 
   it('keys PR, issue and branch lines in stable forms', () => {
@@ -410,6 +423,43 @@ describe('attribution of session time that matches no PR', () => {
     assert.deepEqual(lines.map((l) => [l[2], l[3], l[4]]), [[2, 150, 'shared'], [3, 450, 'primary']]);
   });
 
+  it('gives a former line the billable hours of its former time and of its own time apart', () => {
+    const exact = config({ authors: ['mikebronner'], rounding_step_hours: 0 });
+    const result = estimate({
+      agents: [owned('2026-10-14'), work('2026-10-14')], prs: [prOn(1, 'b1')], config: exact, range, lookupRefs: () => new Map(),
+      resolveRepo: () => 'acme/one', lookupCommits: () => [],
+    });
+    assert.deepEqual(result.repos[0].lines.map((l) => [l.former, l.billable_hours * 3600, l.former_billable_hours * 3600, l.own_billable_hours * 3600]), [['primary', 400, 200, 200]]);
+    assert.equal(result.repos[0].billable_hours * 3600, 400);
+    const plain = run([owned('2026-10-14')], [prOn(1, 'b1')]);
+    assert.deepEqual(plain.lines.map((l) => l[4]), [null]);
+  });
+
+  it('takes the own hours of a former line as its billable hours less its former hours, so the parts never bill more than the line', () => {
+    const stepped = config({ authors: ['mikebronner'], human_minutes_per_ai_hour: 60, rounding_step_hours: 0.25 });
+    const result = estimate({
+      agents: [agent('o', ['2026-10-14 08:00:00', '2026-10-14 08:05:00'], 'b1'), agent('w', ['2026-10-14 10:00:00', '2026-10-14 10:05:00'])],
+      prs: [prOn(1, 'b1')], config: stepped, range, lookupRefs: () => new Map(), resolveRepo: () => 'acme/one', lookupCommits: () => [],
+    });
+    assert.deepEqual(result.repos[0].lines.map((l) => [l.former, l.billable_hours, l.former_billable_hours, l.own_billable_hours]), [['primary', 0.25, 0.25, 0]]);
+  });
+
+  it('totals the billable hours of a repo in whole seconds', () => {
+    const exact = config({ authors: ['mikebronner'], human_minutes_per_ai_hour: 60, rounding_step_hours: 0 });
+    const result = estimate({
+      agents: [
+        agent('a', ['2026-10-14 10:00:00', '2026-10-14 10:00:03'], 'b1'),
+        agent('b', ['2026-10-14 11:00:00', '2026-10-14 11:00:48'], 'b2'),
+        agent('c', ['2026-10-14 12:00:00', '2026-10-14 12:00:51'], 'b3'),
+      ],
+      prs: [prOn(1, 'b1'), prOn(2, 'b2'), prOn(3, 'b3')], config: exact, range, lookupRefs: () => new Map(), resolveRepo: () => 'acme/one', lookupCommits: () => [],
+    });
+    const lines = result.repos[0].lines.map((l) => l.billable_hours);
+    assert.deepEqual(lines.map((h) => h * 3600), [3, 48, 51]);
+    assert.notEqual(lines.reduce((sum, h) => sum + h, 0) * 3600, 102);
+    assert.equal(result.repos[0].billable_hours * 3600, 102);
+  });
+
   it('falls back to the PR of that day when GitHub finds no commit', () => {
     const { lines } = run([owned('2026-10-13'), owned('2026-10-14'), work('2026-10-14')], [prOn(1, 'b1'), prOn(9, 'b9', [commit('2026-10-15 12:00:00')])], []);
     assert.deepEqual(lines.filter((l) => l[0] === '2026-10-14').map((l) => [l[2], l[3], l[4]]), [[1, 1200, 'primary']]);
@@ -456,5 +506,35 @@ describe('attribution of session time that matches no PR', () => {
     assert.equal(gh.calls[0].variables.q, 'is:pr repo:acme/widgets updated:>=2026-09-30 created:<=2026-11-01');
     assert.match(gh.calls[0].query, /author \{ email user \{ login \} \}/);
     assert.deepEqual(found.map((p) => [p.number, p.authored]), [[1, [{ t: Date.parse(at('2026-10-14 10:00:00')), login: 'dr-john-h-watson[bot]' }]]]);
+  });
+});
+
+describe('plan table', () => {
+  const update = (id, rate, from, to, extra = {}) => ({
+    key: `acme/widgets#${id}:2026-10-14`, id, date: '2026-10-14', rate, via: 'ledger', hours: from / 3600, from: { duration: from }, to: { duration: to },
+    time_entry: { note: `PR #${id}: Work`, client_id: 5, project_id: 40 }, ...extra,
+  });
+  const plan = (fields) => ({ business_id: 77, timezone: 'America/Phoenix', approval: 'abc', blocked: [], create: [], update: [], skip: [], kept: [], ...fields });
+
+  it('shows the old and new hours of each duration change and sums them per rate', () => {
+    const table = planTable(plan({ update: [update(1, 'hourly', 1800, 1080), update(2, 'hourly', 900, 1800), update(3, 'flat-rate', 3600, 2700)] }));
+    assert.match(table, /\| 2026-10-14 \| PR #1: Work \| 0\.50 → 0\.30 \| hourly \| 1 \| ledger \| 5 \| 40 \| unchanged \| unchanged \|/);
+    assert.match(table, /To update: 3 existing entries, 0 note changes, 0 billable changes, 0 service changes and 3 duration changes\. The date stays as it is\./);
+    assert.match(table, /Duration changes, hourly: 0\.75 h → 0\.80 h over 2 entries\.\nDuration changes, flat-rate: 1\.00 h → 0\.75 h over 1 entry\./);
+  });
+
+  it('shows the stored hours of an update that keeps its duration, and no duration total', () => {
+    const table = planTable(plan({ update: [{ ...update(1, 'hourly', 1800, 1800), from: { billable: false }, to: { billable: true } }] }));
+    assert.match(table, /\| PR #1: Work \| 0\.50 \| hourly \|/);
+    assert.doesNotMatch(table, /Duration changes/);
+  });
+
+  it('lists every entry whose duration it keeps, with the reason', () => {
+    const table = planTable(plan({ kept: [
+      { key: 'acme/widgets:2026-10-04', id: 1, hours: 0.5, reason: 'no line' },
+      { key: 'acme/widgets#2:2026-10-05', id: 2, hours: 0.25, reason: 'several entries' },
+      { key: 'acme/widgets#3:2026-10-06', id: 3, hours: null, reason: 'several former entries' },
+    ] }));
+    assert.match(table, /Duration kept as FreshBooks holds it: 3 entries\.\n- entry 1 `acme\/widgets:2026-10-04` \(0\.50 h, no line holds its time\)\n- entry 2 `acme\/widgets#2:2026-10-05` \(0\.25 h, its line has several entries\)\n- entry 3 `acme\/widgets#3:2026-10-06` \(unknown h, its day has several former general entries\)/);
   });
 });

@@ -216,8 +216,8 @@ of first work, with a total per repo. Each line shows:
   flat-rate service.
 
 A section "Existing entries to update" follows when FreshBooks holds entries
-of this plugin whose billable flag, service or note differs from what the plan
-would create now. The plan knows these entries from the ledger beside the
+of this plugin whose billable flag, service, note or duration differs from
+what the plan would create now. The plan knows these entries from the ledger beside the
 config, from an older `[wbi:…]` tag in the note, or from a note equal to the
 line's label on the same day and project. A note changes only when it still
 carries an older tag: the Note cell then shows the old note, an arrow and the
@@ -233,14 +233,24 @@ flat-rate when Mike marked that day in step 7, hourly otherwise. Its billable
 flag and note stay as they are. Each row also shows the
 entry id, how the plan matched it ("ledger" or "older tag"), its client and
 project, and, for the billable flag and the service,
-the old and new value or "unchanged". An update never changes the duration or
-the date, and never deletes an entry. It sends every other field back as
-FreshBooks holds it.
+the old and new value or "unchanged". When the duration of an entry matched by
+the ledger or a tag differs from the hours its line bills now, the Hours cell
+shows the old hours, an arrow and the new hours, and a "Duration changes" line
+per rate sums the hours before and after. Tell Mike in one sentence how many
+hours the update removes or adds per rate. An entry matched by note only, and
+an entry that is neither in the ledger nor tagged, keeps its duration. A
+"Duration kept" list names each entry of this plugin whose duration stays as
+FreshBooks holds it: a former general entry or a recorded PR or issue entry
+that no line bills, each entry of a line that has several entries, and the
+entries of a day whose former general entry is split over several entries.
+Tell Mike that these entries keep the hours they had.
+An update never changes the date, and never deletes an entry. It sends every
+other field back as FreshBooks holds it.
 
 A "To create" line gives the number of new entries, their hours, and how those
 hours split into hourly and flat-rate hours. A "To update" line gives the
-number of existing entries to change, and how many note, billable and service
-changes they hold. A list shows the entries that FreshBooks already holds
+number of existing entries to change, and how many note, billable, service
+and duration changes they hold. A list shows the entries that FreshBooks already holds
 unchanged, which the push skips. A line "billed in former general entry"
 names a share of a former general entry that another line's entry already
 bills. A line "may be billed in entry …, which the ledger does not record; not

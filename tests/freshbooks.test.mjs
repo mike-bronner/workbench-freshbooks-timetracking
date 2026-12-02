@@ -808,7 +808,7 @@ describe('freshbooks', () => {
       assert.doesNotMatch(section, /604|605|603|2026-10-17/);
       assert.match(table, /## acme\/widgets\n\n.*\n.*\n\| 2026-10-17 \|/);
       assert.match(table, /To create: 1 entry, 0\.25 h, all billable: 0\.25 h hourly, 0\.00 h flat-rate\./);
-      assert.match(table, /To update: 2 existing entries, 0 note changes, 1 billable change and 1 service change\. Duration and date stay as they are\./);
+      assert.match(table, /To update: 2 existing entries, 0 note changes, 1 billable change, 1 service change and 0 duration changes\. The date stays as it is\./);
       assert.match(table, /Already in FreshBooks and unchanged, skipped: 1 entry\.\n\n- Work on branch main `acme\/widgets:2026-10-16` \(entry 603, hourly\)/);
       assert.match(table, /Approval code: [0-9a-f]{16}/);
     });
@@ -843,7 +843,7 @@ describe('freshbooks', () => {
           is_logged: true, started_at: lines[0].first_work, duration: 2700, note: 'PR #12: Work', client_id: 5, project_id: 40, service_id: FLAT, billable: true,
         } }],
         ['/timetracking/business/77/time_entries/602', { time_entry: {
-          is_logged: false, started_at: '2026-10-15T14:30:00Z', duration: 5400, note: 'Edited by Mike later', client_id: 6, project_id: 41, service_id: FLAT, billable: true,
+          is_logged: false, started_at: '2026-10-15T14:30:00Z', duration: 900, note: 'Edited by Mike later', client_id: 6, project_id: 41, service_id: FLAT, billable: true,
         } }],
       ]);
       const order = server.state.log.filter((r) => r.path.includes('time_entries') && r.method !== 'GET').map((r) => r.method);
@@ -851,7 +851,7 @@ describe('freshbooks', () => {
       assert.deepEqual(report.created.map((c) => c.key), [lines[3].key]);
       assert.deepEqual(report.updated, [
         { key: lines[0].key, id: 601, from: { billable: false }, to: { billable: true } },
-        { key: lines[1].key, id: 602, from: { service_id: 9 }, to: { service_id: FLAT } },
+        { key: lines[1].key, id: 602, from: { service_id: 9, duration: 5400 }, to: { service_id: FLAT, duration: 900 } },
       ]);
       assert.deepEqual(report.skipped.map((s) => s.existing_id), [603]);
       assert.equal(report.failed, null);
@@ -876,7 +876,7 @@ describe('freshbooks', () => {
       assert.equal(server.posts().length, 0);
     });
 
-    it('never updates an entry that is neither in the ledger nor matched by the fallback, and never changes a duration, date or untagged note', async () => {
+    it('never updates an entry that is neither in the ledger nor matched by the fallback, never changes a date or untagged note, and keeps a duration equal to its line', async () => {
       const before = [601, 602, 604, 605].map(snapshot);
       await push(lines, (await plan(lines)).approval);
       assert.deepEqual(server.puts().map((r) => r.path.split('/').at(-1)), ['601', '602']);
@@ -969,12 +969,16 @@ describe('freshbooks', () => {
         { ...good, key: lines[1].key },
         { ...good, to: { billable: true, note: 'PR #12 [wbi:acme/widgets#12:2026-10-14]' }, time_entry: { ...good.time_entry, note: 'PR #12 [wbi:acme/widgets#12:2026-10-14]' } },
         { ...good, to: { billable: true, duration: 60 } },
-        { ...good, to: { billable: true, duration: good.time_entry.duration } },
+        { ...good, to: { billable: true, duration: 0 }, time_entry: { ...good.time_entry, duration: 0 } },
+        { ...good, to: { billable: true, duration: 450.5 }, time_entry: { ...good.time_entry, duration: 450.5 } },
+        { ...good, to: { billable: true, duration: -60 }, time_entry: { ...good.time_entry, duration: -60 } },
+        { ...good, to: { billable: true, duration: '60' }, time_entry: { ...good.time_entry, duration: '60' } },
+        { ...good, to: { billable: true, duration: null }, time_entry: { ...good.time_entry, duration: null } },
         { ...good, to: { note: 'x' } },
         { ...good, to: {} },
         { ...good, id: '601' },
       ]) {
-        await assert.rejects(attempt(bad), /does not change only the billable flag, service or note of a matched entry, or its note holds an internal key; nothing was created or updated/);
+        await assert.rejects(attempt(bad), /does not change only the billable flag, service, note or duration of a matched entry, or its note holds an internal key; nothing was created or updated/);
       }
       assert.equal(server.puts().length, 0);
       const report = await attempt(good);
@@ -1165,11 +1169,13 @@ describe('freshbooks', () => {
 
   describe('correcting tagged entries', () => {
     const FLAT = 11;
-    const pr = (date, number, title, former, repo = 'acme/widgets') => ({ ...line({ date, pr: number, repo, label: `PR #${number}: ${title}` }), former });
+    const pr = (date, number, title, former, hours = 0.25, repo = 'acme/widgets') => ({
+      ...line({ date, pr: number, repo, hours, label: `PR #${number}: ${title}` }), former, former_billable_hours: former ? 0.25 : null, own_billable_hours: former ? hours - 0.25 : null,
+    });
     const lines = [
-      pr('2026-10-04', 45, 'Import', 'primary'),
+      pr('2026-10-04', 45, 'Import', 'primary', 0.5),
       pr('2026-10-06', 46, 'New', 'primary'),
-      pr('2026-10-06', 47, 'Old', 'shared'),
+      pr('2026-10-06', 47, 'Old', 'shared', 0.5),
       pr('2026-10-06', 48, 'Small', 'shared'),
       line({ date: '2026-10-05', repo: 'acme/gadgets' }),
     ];
@@ -1187,7 +1193,7 @@ describe('freshbooks', () => {
       server.state.entries.push(
         held(801, at('2026-10-04 10:00:00'), 'PR #45: Import ✨ [wbi:acme/widgets#45:2026-10-04]'),
         held(802, at('2026-10-04 15:00:00'), 'General development [wbi:acme/widgets:2026-10-04]', { service_id: FLAT }),
-        held(803, at('2026-10-06 09:00:00'), 'General development [wbi:acme/widgets:2026-10-06]'),
+        held(803, at('2026-10-06 09:00:00'), 'General development [wbi:acme/widgets:2026-10-06]', { duration: 2700 }),
         held(804, at('2026-10-06 10:00:00'), 'PR #47: Old [wbi:acme/widgets#47:2026-10-06]'),
         held(806, at('2026-10-05 10:00:00'), 'General development [wbi:acme/gadgets:2026-10-05]'),
         held(807, at('2026-10-06 11:00:00'), 'A call I logged by hand'),
@@ -1212,7 +1218,7 @@ describe('freshbooks', () => {
       assert.match(await cli('plan', '--lines', linesFile(lines.slice(0, 1)), '--format', 'table'), /\| 801 \| older tag \|/);
       const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
       assert.match(table, /\| 2026-10-04 \| General development \[wbi:acme\/widgets:2026-10-04\] → PR #45: Import \| 0\.25 \| flat-rate \(saved mark\) \| 802 \|/);
-      assert.match(table, /To update: 5 existing entries, 5 note changes, 0 billable changes and 0 service changes\./);
+      assert.match(table, /To update: 5 existing entries, 5 note changes, 0 billable changes, 0 service changes and 0 duration changes\./);
       assert.deepEqual(result.update.map((u) => u.via), ['tag', 'tag', 'tag', 'tag', 'tag']);
       assert.match(table, /\| 801 \| ledger \|/);
       assert.match(table, /- PR #48: Small `acme\/widgets#48:2026-10-06` \(billed in former general entry 803, hourly\)/);
@@ -1623,6 +1629,217 @@ describe('freshbooks', () => {
     });
   });
 
+  describe('durations', () => {
+    const FLAT = 11;
+    const ledgerFile = () => join(box.root, 'ledger.json');
+    const writeLedger = (entries) => writeFileSync(ledgerFile(), JSON.stringify({ business_id: 77, entries }));
+    const entryOf = (id) => server.state.entries.find((e) => e.id === id);
+    const pr = (date, number, hours, former = null, formerHours = null) => ({
+      ...line({ date, pr: number, hours }), former, former_billable_hours: formerHours, own_billable_hours: former ? hours - formerHours : null,
+    });
+    const durations = (result) => Object.fromEntries(result.update.filter((u) => 'duration' in u.to).map((u) => [u.id, [u.from.duration, u.to.duration]]));
+
+    beforeEach(() => {
+      server.state.services.push({ id: FLAT, name: 'Milestone', vis_state: 0 });
+      updateConfig(configPath, (raw) => {
+        raw.freshbooks.repos['acme/widgets'] = { ...MAPPING, flat_rate_service_id: FLAT };
+      });
+    });
+
+    it('sets a ledger or tag matched entry to the hours of its line, shows the old and new hours, and binds them in the code', async () => {
+      const lines = [pr('2026-10-14', 12, 0.3), pr('2026-10-15', 13, 0.5)];
+      writeLedger({ [lines[0].key]: [901] });
+      server.state.entries.push(
+        held(901, lines[0].first_work, 'PR #12: Work', { duration: 1800 }),
+        held(902, lines[1].first_work, 'PR #13: Work [wbi:acme/widgets#13:2026-10-15]', { duration: 900 }),
+      );
+      const result = await plan(lines);
+      assert.deepEqual(result.update.map(({ id, via, from, to }) => [id, via, from, to]), [
+        [901, 'ledger', { duration: 1800 }, { duration: 1080 }],
+        [902, 'tag', { note: 'PR #13: Work [wbi:acme/widgets#13:2026-10-15]', duration: 900 }, { note: 'PR #13: Work', duration: 1800 }],
+      ]);
+      const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
+      assert.match(table, /\| 2026-10-14 \| PR #12: Work \| 0\.50 → 0\.30 \| hourly \| 901 \| ledger \|/);
+      assert.match(table, /\| 0\.25 → 0\.50 \| hourly \| 902 \| ledger \|/);
+      assert.match(table, /To update: 2 existing entries, 1 note change, 0 billable changes, 0 service changes and 2 duration changes\. The date stays as it is\./);
+      assert.match(table, /Duration changes, hourly: 0\.75 h → 0\.80 h over 2 entries\./);
+      assert.doesNotMatch(table, /Duration changes, flat-rate/);
+      entryOf(901).duration = 1200;
+      await assert.rejects(push(lines, result.approval), /does not match the current plan/);
+      entryOf(901).duration = 1800;
+      const report = await push(lines, result.approval);
+      assert.deepEqual(server.puts().map((r) => [r.path.split('/').at(-1), r.body.time_entry.duration, r.body.time_entry.started_at]), [
+        ['901', 1080, lines[0].first_work], ['902', 1800, lines[1].first_work],
+      ]);
+      assert.deepEqual(report.updated.map((u) => [u.id, u.to.duration]), [[901, 1080], [902, 1800]]);
+      const again = await plan(lines);
+      assert.deepEqual([again.update, again.blocked], [[], []]);
+    });
+
+    it('never changes the duration of an entry matched by note only, or of an entry neither recorded nor tagged', async () => {
+      const lines = [pr('2026-10-14', 12, 0.3), pr('2026-10-15', 13, 0.5)];
+      server.state.entries.push(
+        held(911, lines[0].first_work, 'PR #12: Work', { duration: 1800 }),
+        held(912, lines[1].first_work, 'PR #13 by hand', { duration: 7200 }),
+      );
+      const result = await plan(lines);
+      assert.deepEqual(result.update, []);
+      assert.deepEqual(result.skip.map((s) => [s.existing_id, s.via]), [[911, 'note']]);
+      assert.deepEqual(result.create.map((e) => e.key), [lines[1].key]);
+      await push(lines, result.approval);
+      assert.deepEqual([entryOf(911).duration, entryOf(912).duration, server.puts().length], [1800, 7200, 0]);
+    });
+
+    it('splits a former general day between the entries of its lines and its former general entry, so the day bills its lines once', async () => {
+      const lines = [pr('2026-10-20', 20, 0.5, 'primary', 0.2), pr('2026-10-20', 21, 0.4, 'shared', 0.1), pr('2026-10-20', 22, 0.1, 'shared', 0.1)];
+      writeLedger({ [lines[0].key]: [921], [lines[1].key]: [922], 'acme/widgets:2026-10-20': [923] });
+      server.state.entries.push(
+        held(921, lines[0].first_work, 'PR #20: Work', { duration: 3600 }),
+        held(922, lines[1].first_work, 'PR #21: Work', { duration: 900 }),
+        held(923, at('2026-10-20 15:00:00'), 'PR #20: Work', { duration: 2700 }),
+      );
+      const result = await plan(lines);
+      assert.deepEqual(durations(result), { 921: [3600, 1080], 922: [900, 1080], 923: [2700, 1440] });
+      assert.equal(1080 + 1080 + 1440, lines.reduce((sum, l) => sum + l.billable_hours * 3600, 0));
+      assert.deepEqual(result.skip.map((s) => [s.key, s.reason]), [[lines[2].key, 'former general entry']]);
+      assert.deepEqual(result.create, []);
+    });
+
+    it('bills a former primary line with no entry of its own whole in its former general entry', async () => {
+      const lines = [pr('2026-10-21', 30, 0.5, 'primary', 0.25), pr('2026-10-21', 31, 0.5, 'shared', 0.25)];
+      writeLedger({ [lines[1].key]: [932], 'acme/widgets:2026-10-21': [931] });
+      server.state.entries.push(
+        held(931, at('2026-10-21 15:00:00'), 'PR #30: Work', { duration: 3600 }),
+        held(932, lines[1].first_work, 'PR #31: Work', { duration: 900 }),
+      );
+      const result = await plan(lines);
+      assert.deepEqual(durations(result), { 931: [3600, 2700] });
+      assert.deepEqual(result.skip.map((s) => s.existing_id), [932]);
+    });
+
+    it('gives a former line its whole hours when its day has no former general entry', async () => {
+      const lines = [pr('2026-10-22', 40, 0.5, 'primary', 0.25)];
+      writeLedger({ [lines[0].key]: [941] });
+      server.state.entries.push(held(941, lines[0].first_work, 'PR #40: Work', { duration: 900 }));
+      assert.deepEqual(durations(await plan(lines)), { 941: [900, 1800] });
+    });
+
+    it('keeps the duration of a former general entry that no line bills, and lists it', async () => {
+      const lines = [pr('2026-10-14', 12, 0.25)];
+      writeLedger({ 'acme/widgets:2026-10-04': [951] });
+      server.state.entries.push(
+        held(951, at('2026-10-04 10:00:00'), 'PR #45: Import', { duration: 1800 }),
+        held(952, at('2026-10-05 10:00:00'), 'General development [wbi:acme/widgets:2026-10-05]', { duration: 2700 }),
+        held(953, at('2026-10-05 11:00:00'), 'PR #50: Side [wbi:acme/widgets#50:2026-10-05]', { duration: 3600 }),
+      );
+      const result = await plan(lines);
+      assert.deepEqual(result.blocked, []);
+      assert.deepEqual(result.update.map((u) => [u.id, Object.keys(u.to)]), [[952, ['note']], [953, ['note']]]);
+      assert.deepEqual(result.kept, [
+        { key: 'acme/widgets:2026-10-05', id: 952, hours: 0.75, reason: 'no line' },
+        { key: 'acme/widgets#50:2026-10-05', id: 953, hours: 1, reason: 'no line' },
+        { key: 'acme/widgets:2026-10-04', id: 951, hours: 0.5, reason: 'no line' },
+      ]);
+      const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
+      assert.match(table, /Duration kept as FreshBooks holds it: 3 entries\.\n- entry 952 `acme\/widgets:2026-10-05` \(0\.75 h, no line holds its time\)\n/);
+      await push(lines, result.approval);
+      assert.deepEqual([951, 952, 953].map((id) => entryOf(id).duration), [1800, 2700, 3600]);
+    });
+
+    it('keeps and lists a recorded PR entry that no line matches, but never an unrecorded one or one outside the range', async () => {
+      const lines = [pr('2026-10-14', 12, 0.25)];
+      writeLedger({ 'acme/widgets#779:2026-10-05': [955], 'acme/widgets#12:2026-10-14': [956], 'acme/widgets#9:2026-09-30': [957] });
+      server.state.entries.push(
+        held(955, at('2026-10-05 10:00:00'), 'Issue #779: Cache', { duration: 900 }),
+        held(956, lines[0].first_work, 'PR #12: Work', { duration: 900 }),
+        held(957, at('2026-09-30 10:00:00'), 'PR #9: Old', { duration: 900 }),
+        held(958, at('2026-10-06 10:00:00'), 'Mike by hand', { duration: 3600 }),
+      );
+      const result = await plan(lines);
+      assert.deepEqual(result.kept, [{ key: 'acme/widgets#779:2026-10-05', id: 955, hours: 0.25, reason: 'no line' }]);
+      assert.deepEqual([result.update, result.blocked], [[], []]);
+    });
+
+    it('lists no orphan as kept when the plan blocks it as incomplete', async () => {
+      const lines = [pr('2026-10-14', 12, 0.25)];
+      server.state.entries.push(
+        held(981, at('2026-10-05 10:00:00'), 'General development [wbi:acme/widgets:2026-10-05]'),
+        held(982, at('2026-10-05 11:00:00'), 'PR #50: Side [wbi:acme/widgets#50:2026-10-05]'),
+      );
+      delete entryOf(981).client_id;
+      const result = await plan(lines);
+      assert.equal(result.approval, null);
+      assert.match(result.blocked.map((b) => b.reason).join('\n'), /did not return client_id for entry 981/);
+      assert.deepEqual(result.kept.map((k) => k.id), [982]);
+    });
+
+    it('keeps the own entries of a day whose former general key has several entries, as well as those entries', async () => {
+      const lines = [pr('2026-10-20', 20, 0.5, 'primary', 0.2)];
+      writeLedger({ [lines[0].key]: [991], 'acme/widgets:2026-10-20': [992, 993] });
+      server.state.entries.push(
+        held(991, lines[0].first_work, 'PR #20: Work', { duration: 3600 }),
+        held(992, at('2026-10-20 15:00:00'), 'PR #20: Work', { duration: 900 }),
+        held(993, at('2026-10-20 16:00:00'), 'PR #20: Work', { duration: 900 }),
+      );
+      const result = await plan(lines);
+      assert.deepEqual(result.update, []);
+      assert.deepEqual(result.kept.map((k) => [k.id, k.reason]), [[991, 'several former entries'], [992, 'several former entries'], [993, 'several former entries']]);
+      await push(lines, result.approval);
+      assert.deepEqual([991, 992, 993].map((id) => entryOf(id).duration), [3600, 900, 900]);
+    });
+
+    it('keeps the duration of every entry of a line that has several, and lists them', async () => {
+      const lines = [pr('2026-10-14', 12, 0.3)];
+      writeLedger({ [lines[0].key]: [961, 962] });
+      server.state.entries.push(
+        held(961, lines[0].first_work, 'PR #12: Work', { duration: 1800 }),
+        held(962, at('2026-10-14 15:00:00'), 'PR #12: Work', { duration: 900, billable: false }),
+      );
+      const result = await plan(lines);
+      assert.deepEqual(result.update.map((u) => [u.id, u.to]), [[962, { billable: true }]]);
+      assert.deepEqual(result.kept.map((k) => [k.id, k.reason]), [[961, 'several entries'], [962, 'several entries']]);
+      assert.match(await cli('plan', '--lines', linesFile(lines), '--format', 'table'), /- entry 961 `acme\/widgets#12:2026-10-14` \(0\.50 h, its line has several entries\)/);
+      delete entryOf(962).client_id;
+      const incomplete = await plan(lines);
+      assert.match(incomplete.blocked.map((b) => b.reason).join('\n'), /did not return client_id for entry 962/);
+      assert.deepEqual(incomplete.kept.map((k) => k.id), [961]);
+      updateConfig(configPath, (raw) => {
+        raw.freshbooks.repos['acme/widgets'] = MAPPING;
+        raw.freshbooks.flat_rate_prs = { 'acme/widgets': [12] };
+      });
+      const noFlat = await plan(lines);
+      assert.match(noFlat.blocked.map((b) => b.reason).join('\n'), /has lines marked flat-rate but no flat-rate service mapped/);
+      assert.deepEqual(noFlat.kept, []);
+    });
+
+    it('blocks an entry that would bill no time once its line is all former general time', async () => {
+      const lines = [pr('2026-10-23', 70, 0.25, 'primary', 0.25)];
+      writeLedger({ [lines[0].key]: [971], 'acme/widgets:2026-10-23': [972] });
+      server.state.entries.push(
+        held(971, lines[0].first_work, 'PR #70: Work', { duration: 900 }),
+        held(972, at('2026-10-23 15:00:00'), 'PR #70: Work', { duration: 1800 }),
+      );
+      const result = await plan(lines);
+      assert.equal(result.approval, null);
+      assert.deepEqual(result.blocked.map((b) => b.reason), [
+        'entry 971 would bill no time, because all the hours of acme/widgets#70:2026-10-23 now belong to the former general entry of that day. Delete it in FreshBooks and remove it from the ledger',
+      ]);
+      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /would bill no time.*; nothing was created or updated/);
+      assert.equal(server.puts().length, 0);
+    });
+
+    it('refuses a former line without its split hours, and split hours on a line that is not former', async () => {
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), former_billable_hours: undefined }]), /invalid former_billable_hours undefined; estimate again/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), own_billable_hours: 0.75 }]), /invalid own_billable_hours 0\.75/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), former_billable_hours: -0.25 }]), /invalid former_billable_hours -0\.25/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), former_billable_hours: 0 }]), /invalid former_billable_hours 0;/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), own_billable_hours: -0.25 }]), /invalid own_billable_hours -0\.25/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5), former_billable_hours: 0.25 }]), /invalid former_billable_hours 0\.25/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.0001) }]), /not whole seconds/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.25, 'primary', 0.25), own_billable_hours: 0.25 }]), /do not add up to its billable_hours; estimate again/);
+    });
+  });
+
   describe('range', () => {
     const range = async (now) => JSON.parse(await run(['range', '--config', configPath], { keychain, base: server.url, log: () => {}, now: () => Date.parse(now) }));
 
@@ -1692,6 +1909,8 @@ describe('freshbooks', () => {
       assert.deepEqual(saved.freshbooks, { client_id: 'client-xyz', redirect_uri: 'https://127.0.0.1:9443/cb', business_id: 78, account_id: 'acct9', repos: { 'acme/widgets': MAPPING } });
       await cli('configure', '--timezone', 'system');
       assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).timezone, null);
+      await cli('configure', '--rounding-step-hours', '0');
+      assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).rounding_step_hours, 0);
     });
 
     it('refuses a bad value and leaves the config alone', async () => {
@@ -1699,7 +1918,7 @@ describe('freshbooks', () => {
       await assert.rejects(cli('configure'), /at least one setting/);
       await assert.rejects(cli('configure', '--idle-gap-minutes', 'ten'), /--idle-gap-minutes must be a number/);
       await assert.rejects(cli('configure', '--idle-gap-minutes', ' '), /--idle-gap-minutes must be a number/);
-      await assert.rejects(cli('configure', '--rounding-step-hours=-1'), /rounding_step_hours must be a positive number/);
+      await assert.rejects(cli('configure', '--rounding-step-hours=-1'), /rounding_step_hours must be 0 or a positive number/);
       await assert.rejects(cli('configure', '--timezone', 'Mars/Base'), /not a valid IANA zone/);
       await assert.rejects(cli('configure', '--client-id', 'two words'), /--client-id must be one word/);
       await assert.rejects(cli('configure', '--business-id', 'abc'), /--business-id must be a positive integer/);

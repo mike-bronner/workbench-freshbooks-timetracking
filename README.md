@@ -38,7 +38,7 @@ secrets either.
 |---|---|---|
 | `human_minutes_per_ai_hour` | 20 | Billable minutes per hour of active agent time |
 | `idle_gap_minutes` | 15 | A gap between two messages above this is idle and not counted |
-| `rounding_step_hours` | 0.25 | Each line rounds up to a multiple of this |
+| `rounding_step_hours` | 0 | Each line rounds up to a multiple of this. 0 sets no step: each line bills its exact share, rounded up to the next whole second |
 | `timezone` | system zone | IANA zone that decides the work day |
 | `authors` | required | GitHub logins whose PRs are billable; Apps as `slug[bot]` |
 | `freshbooks.client_id` | none | Client id of the FreshBooks app |
@@ -155,8 +155,8 @@ bin/push.sh --lines lines.json --approve <code>
   "Cannot" line, and each new entry as soon as FreshBooks returns its id. A
   match by note alone is a guess, and never reaches the ledger, before or
   after a push.
-- For each matched entry the plan compares the billable flag, the service and
-  the note with what it would create. A note changes only when it carries an
+- For each matched entry the plan compares the billable flag, the service,
+  the note and the duration with what it would create. A note changes only when it carries an
   older tag: it becomes the line's label, which drops the tag and relabels a
   former general entry with the PR or issue its time belongs to. A note
   without a tag stays as it is, so an edit made in FreshBooks survives. An
@@ -172,8 +172,28 @@ bin/push.sh --lines lines.json --approve <code>
   takes the note of a tagged PR or issue entry in the same repo, project and
   day, without its tag. The longest such entry gives the note, and on equal
   durations the one with the lowest id.
-  An update never touches the duration or the date, and never an entry that
-  is neither in the ledger nor tagged. The plan prints
+  The plan also sets the duration of each entry matched by ledger or tag to
+  the hours the line bills now, and shows the old and new hours. An entry
+  matched by its note alone, or neither in the ledger nor tagged, keeps its
+  duration, because it may be an entry made by hand. When a former general
+  entry of a repo and day is matched, the hours of that day split, so each
+  line bills once:
+  - The entry of a line bills the hours of the line's own work, apart from
+    the time the line took over.
+  - The former general entry bills the time each line took over, plus the
+    whole hours of each line that has no entry of its own.
+  - When the day has no former general entry, the entry of a line bills the
+    whole line.
+  A former general entry that no line matches keeps its duration, because no
+  line holds the time it bills, such as a day whose transcripts are gone. So
+  does a PR or issue entry that the ledger records in the range and repos of
+  the lines when no line matches it. Every entry of a line that has more than
+  one entry keeps its duration too, because the plan cannot tell how to split
+  the line between them. When the ledger or a tag gives a repo and day more
+  than one former general entry, those entries and the entries of that day's lines
+  all keep their duration, so the day keeps billing what it billed. The table
+  lists each such entry under "Duration kept". An update never touches the
+  date, and never an entry that is neither in the ledger nor tagged. The plan prints
   one approval code that covers each new entry and each update, so a changed
   mark or a changed FreshBooks entry needs a new review.
 - The plan has no code, and says why, in any of these cases:
@@ -195,17 +215,22 @@ bin/push.sh --lines lines.json --approve <code>
     holds an internal key, once its tag is dropped.
   - A former general entry that the ledger records has to move to the
     service of its day, but has no note, or a note that holds an internal key.
+  - The entry of a line would bill no time, because all the hours of the line
+    now belong to the former general entry of its day.
 - The plan table groups the new entries by repo in order of first work, shows
   the rate of each line, marks git-sourced lines, and splits hourly from
   flat-rate hours. A separate section lists the updates with the client and
   project of each entry, and how the plan matched it (ledger, older tag, or relabelled from a same-day entry), and a list names the unchanged entries.
+  The Hours cell of an update shows the old and the new hours when its
+  duration changes, and a line per rate sums the hours before and after.
 - `push.sh` builds the plan again, and creates and updates entries only when
   the code matches, so a changed line set, a changed mark or a changed
   FreshBooks entry needs a new review. It changes nothing while the plan has
   no code. It creates the new entries first, then sends each update as a PUT
   of the full entry as the list returned it (`is_logged`, `started_at`,
   `duration`, `note`, `client_id`, `project_id`, `service_id` and
-  `billable`), with only the billable flag, the service or the note changed.
+  `billable`), with only the billable flag, the service, the note or the
+  duration changed. A new duration must be a positive whole number of seconds.
   It refuses an update of an entry the plan did not match, and any note that
   holds an internal key. FreshBooks
   refuses a PUT that leaves out `started_at` or `is_logged`, and a field left
@@ -224,7 +249,11 @@ bin/push.sh --lines lines.json --approve <code>
 - Active time is the sum of the gaps between consecutive messages of one agent.
   A gap above the idle limit counts as zero.
 - Time splits at local midnight, and only days inside the range count.
-- Billable hours are active hours times the ratio, rounded up per line.
+- Billable hours are active hours times the ratio. With a rounding step of 0
+  they are exact to the second, because FreshBooks stores a duration in whole
+  seconds: each line rounds up to the next whole second, and only an invoice
+  total carries any further rounding. A step above 0 rounds each line up to a
+  multiple of the step.
 
 ## How time finds its line
 
@@ -257,7 +286,10 @@ so the key does not depend on how a remote spells it. The key stays out of
 FreshBooks: the ledger maps it to entry ids. A line that took over time from
 steps 4 and 5 carries `former`: `primary` for the line with the largest share
 of that repo's day, which inherits the entry of the former general line, and
-`shared` for the others.
+`shared` for the others. Such a line also carries `former_billable_hours`, the
+billable hours of the time it took over, and `own_billable_hours`, its
+`billable_hours` less `former_billable_hours`. The plan refuses a line whose two
+parts do not add up to its `billable_hours`.
 
 ## Development
 
