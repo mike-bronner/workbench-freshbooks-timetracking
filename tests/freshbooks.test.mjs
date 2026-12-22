@@ -28,16 +28,19 @@ const line = ({ date, pr = null, hours = 0.25, first = `${date} 10:00:00`, repo 
   pr,
   label: label ?? (pr ? `PR #${pr}: Work` : 'Work on branch main'),
   billable_hours: hours,
+  active_seconds: Math.round(hours * 3600 * 3),
   first_work: at(first),
   key: pr ? `${repo.toLowerCase()}#${pr}:${date}` : `${repo.toLowerCase()}:${date}`,
   former: null,
 });
 
 const held = (id, startedAt, note, extra = {}) => ({
-  id, started_at: startedAt, note, is_logged: true, duration: 900, billable: true, service_id: 9, client_id: 5, project_id: 40, ...extra,
+  id, started_at: startedAt, note, is_logged: true, duration: 900, billable: true, billed: false, service_id: 9, client_id: 5, project_id: 40, ...extra,
 });
 
-const estimateOf = (lines, timezone = TZ) => ({ range: { from: '2026-10-01', to: '2026-10-31', timezone }, repos: [{ repo: 'acme/widgets', lines }] });
+const HOURS = { human_minutes_per_ai_hour: config().human_minutes_per_ai_hour, rounding_step_hours: config().rounding_step_hours };
+
+const estimateOf = (lines, timezone = TZ) => ({ range: { from: '2026-10-01', to: '2026-10-31', timezone }, settings: HOURS, repos: [{ repo: 'acme/widgets', lines }] });
 
 function memoryKeychain(events, items = {}) {
   return {
@@ -953,7 +956,7 @@ describe('freshbooks', () => {
       const { id, ...body } = listed;
       const good = { key: lines[0].key, id, repo: 'acme/widgets', from: { billable: false }, to: { billable: true }, time_entry: { ...body, billable: true } };
       const attempt = (u) => {
-        const crafted = { business_id: 77, blocked: [], create: [], update: [u], skip: [], matched: [{ key: lines[0].key, id: 601 }] };
+        const crafted = { business_id: 77, blocked: [], create: [], update: [u], delete: [], skip: [], matched: [{ key: lines[0].key, id: 601 }] };
         return pushPlan({ client, plan: { ...crafted, approval: approvalCode(77, [], [u]) }, approval: approvalCode(77, [], [u]) });
       };
       const without = (key) => Object.fromEntries(Object.entries(good.time_entry).filter(([k]) => k !== key));
@@ -1211,7 +1214,7 @@ describe('freshbooks', () => {
   describe('correcting tagged entries', () => {
     const FLAT = 11;
     const pr = (date, number, title, former, hours = 0.25, repo = 'acme/widgets') => ({
-      ...line({ date, pr: number, repo, hours, label: `PR #${number}: ${title}` }), former, former_billable_hours: former ? 0.25 : null, own_billable_hours: former ? hours - 0.25 : null,
+      ...line({ date, pr: number, repo, hours, label: `PR #${number}: ${title}` }), former,
     });
     const lines = [
       pr('2026-10-04', 45, 'Import', 'primary', 0.5),
@@ -1223,6 +1226,7 @@ describe('freshbooks', () => {
     const ledgerFile = () => join(box.root, 'ledger.json');
     const ids = () => server.state.entries.map((e) => e.id).sort();
     const ledger = () => JSON.parse(readFileSync(ledgerFile(), 'utf8'));
+    const surplus = () => server.state.entries.push(held(802, at('2026-10-04 15:00:00'), 'General development [wbi:acme/widgets:2026-10-04]', { service_id: FLAT }));
 
     beforeEach(() => {
       server.state.services.push({ id: FLAT, name: 'Milestone', vis_state: 0 });
@@ -1233,7 +1237,6 @@ describe('freshbooks', () => {
       });
       server.state.entries.push(
         held(801, at('2026-10-04 10:00:00'), 'PR #45: Import ✨ [wbi:acme/widgets#45:2026-10-04]'),
-        held(802, at('2026-10-04 15:00:00'), 'General development [wbi:acme/widgets:2026-10-04]', { service_id: FLAT }),
         held(803, at('2026-10-06 09:00:00'), 'General development [wbi:acme/widgets:2026-10-06]', { duration: 2700 }),
         held(804, at('2026-10-06 10:00:00'), 'PR #47: Old [wbi:acme/widgets#47:2026-10-06]'),
         held(806, at('2026-10-05 10:00:00'), 'General development [wbi:acme/gadgets:2026-10-05]'),
@@ -1241,74 +1244,107 @@ describe('freshbooks', () => {
       );
     });
 
-    it('proposes every tagged entry as a note update under one approval, keeps flat-rate days, and creates nothing', async () => {
+    it('relabels every tagged entry, sets each to its line, and deletes a former general entry beside its line entry, under one approval', async () => {
+      surplus();
       const result = await plan(lines);
       assert.deepEqual(result.blocked, []);
       assert.match(result.approval, /^[0-9a-f]{16}$/);
-      assert.deepEqual(result.create, []);
+      assert.deepEqual(result.create.map((e) => e.key), ['acme/widgets#48:2026-10-06']);
       assert.deepEqual(result.update.map((u) => [u.id, u.rate, u.to]), [
-        [801, 'hourly', { note: 'PR #45: Import' }],
-        [802, 'flat-rate', { note: 'PR #45: Import' }],
-        [803, 'hourly', { note: 'PR #46: New' }],
-        [804, 'hourly', { note: 'PR #47: Old' }],
+        [801, 'hourly', { note: 'PR #45: Import', duration: 1800 }],
+        [803, 'hourly', { note: 'PR #46: New', duration: 900 }],
+        [804, 'hourly', { note: 'PR #47: Old', duration: 1800 }],
         [806, 'hourly', { note: 'Work on branch main' }],
       ]);
-      assert.deepEqual(result.skip, [{ key: 'acme/widgets#48:2026-10-06', label: 'PR #48: Small', rate: 'hourly', existing_id: 803, reason: 'former general entry' }]);
+      assert.deepEqual(result.delete, [{
+        key: 'acme/widgets:2026-10-04', id: 802, repo: 'acme/widgets', date: '2026-10-04', note: 'General development [wbi:acme/widgets:2026-10-04]', hours: 0.25, into: 801, via: 'tag', rate: 'hourly', service: { from: FLAT, to: 9 },
+      }]);
+      assert.deepEqual(result.skip, []);
+      const day = (date) => [...result.create.filter((e) => e.date === date).map((e) => e.time_entry.duration), ...result.update.filter((u) => u.date === date).map((u) => u.time_entry.duration)];
+      assert.deepEqual(day('2026-10-06').reduce((sum, s) => sum + s, 0), [lines[1], lines[2], lines[3]].reduce((sum, l) => sum + l.billable_hours * 3600, 0));
       assert.match(await cli('plan', '--lines', linesFile(lines.slice(0, 1)), '--format', 'table'), /\| 801 \| ledger \|/);
       rmSync(ledgerFile());
       assert.match(await cli('plan', '--lines', linesFile(lines.slice(0, 1)), '--format', 'table'), /\| 801 \| older tag \|/);
       const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
-      assert.match(table, /\| 2026-10-04 \| General development \[wbi:acme\/widgets:2026-10-04\] → PR #45: Import \| 0\.25 \| flat-rate \(saved mark\) \| 802 \|/);
-      assert.match(table, /To update: 5 existing entries, 5 note changes, 0 billable changes, 0 service changes and 0 duration changes\./);
-      assert.deepEqual(result.update.map((u) => u.via), ['tag', 'tag', 'tag', 'tag', 'tag']);
-      assert.match(table, /\| 801 \| ledger \|/);
-      assert.match(table, /- PR #48: Small `acme\/widgets#48:2026-10-06` \(billed in former general entry 803, hourly\)/);
+      assert.match(table, /## Existing entries to delete\n\n\| Date \| Note \| Hours \| Entry \| Match \| Time moves into \| Service \|\n\|---\|---\|---:\|---:\|---\|---:\|---\|\n\| 2026-10-04 \| General development \[wbi:acme\/widgets:2026-10-04\] \| 0\.25 \| 802 \| ledger \| entry 801 \| 11 → 9 \|/);
+      assert.match(table, /To update: 4 existing entries, 4 note changes, 0 billable changes, 0 service changes and 3 duration changes\./);
+      assert.match(table, /To delete: 1 existing entry, 0\.25 h\. Each one bills work that another entry of its day now bills in full, so its time moves into that entry\./);
+      assert.match(table, /The lines bill 1\.75 h hourly over 5 entries and 0\.00 h flat-rate over 0 entries: one entry per issue or PR, repo, day and rate\./);
+      assert.match(table, /Approval code: [0-9a-f]{16}/);
+    });
+
+    it('refuses to push a plan that deletes an entry, and changes nothing in FreshBooks', async () => {
+      surplus();
+      const before = structuredClone(server.state.entries);
+      const result = await plan(lines);
+      assert.equal(result.delete.length, 1);
+      await assert.rejects(push(lines, result.approval), /push: the plan deletes 1 existing entry, which this release cannot do yet; nothing was created, updated or deleted/);
+      assert.deepEqual([server.posts().length, server.puts().length], [0, 0]);
+      assert.ok(server.state.log.every((r) => r.method !== 'DELETE'));
+      assert.deepEqual(server.state.entries, before);
+    });
+
+    it('refuses at push a plan with deletions or without a deletion list, before it calls FreshBooks', async () => {
+      const bare = { business_id: 77, blocked: [], create: [], update: [], skip: [], matched: [], approval: approvalCode(77, [], []) };
+      await assert.rejects(pushPlan({ client: null, plan: bare, approval: bare.approval }), /deletes an unknown number of existing entries, which this release cannot do yet/);
+      const two = { ...bare, delete: [{ id: 1 }, { id: 2 }] };
+      await assert.rejects(pushPlan({ client: null, plan: two, approval: bare.approval }), /deletes 2 existing entries, which this release cannot do yet/);
+      assert.equal(server.state.log.length, 0);
     });
 
     it('applies the correction in place, records every entry in the ledger, and leaves nothing to do after it', async () => {
       const before = ids();
       const report = await planAndPush(lines);
-      assert.deepEqual(report.created, []);
-      assert.deepEqual(report.updated.map((u) => u.id), [801, 802, 803, 804, 806]);
-      assert.equal(server.posts().length, 0);
+      assert.deepEqual(report.created.map((c) => c.key), ['acme/widgets#48:2026-10-06']);
+      assert.deepEqual(report.updated.map((u) => u.id), [801, 803, 804, 806]);
       assert.ok(server.state.log.every((r) => r.method !== 'DELETE'));
-      assert.deepEqual(ids(), before);
+      assert.deepEqual(ids(), [...before, report.created[0].id].sort());
       assert.ok(server.state.entries.every((e) => !/\[wbi:/i.test(e.note)));
-      assert.equal(server.state.entries.find((e) => e.id === 802).service_id, FLAT);
       assert.equal(server.state.entries.find((e) => e.id === 807).note, 'A call I logged by hand');
       assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries, {
         'acme/gadgets:2026-10-05': [806],
         'acme/widgets#45:2026-10-04': [801],
         'acme/widgets#47:2026-10-06': [804],
-        'acme/widgets:2026-10-04': [802],
+        'acme/widgets#48:2026-10-06': [report.created[0].id],
         'acme/widgets:2026-10-06': [803],
       });
       const again = await plan(lines);
-      assert.deepEqual([again.create, again.update, again.blocked], [[], [], []]);
-      assert.deepEqual(again.skip.map((s) => s.existing_id), [801, 802, 803, 804, 806, 803]);
+      assert.deepEqual([again.create, again.update, again.delete, again.blocked], [[], [], [], []]);
+      assert.deepEqual(again.skip.map((s) => s.existing_id), [801, 803, 804, report.created[0].id, 806]);
       assert.equal(again.approval, approvalCode(77, [], []));
     });
 
-    it('keeps a former general entry at its own rate when its time now belongs to a flat-rate PR', async () => {
+    it('moves a former general entry to the rate of the line it now bills, and shows the service change', async () => {
       updateConfig(configPath, (raw) => {
         raw.freshbooks.flat_rate_prs = { 'acme/widgets': [46] };
       });
       const result = await plan(lines);
-      assert.deepEqual(result.update.filter((u) => u.id === 803).map((u) => [u.rate, u.to]), [['hourly', { note: 'PR #46: New' }]]);
+      assert.deepEqual(result.update.filter((u) => u.id === 803).map((u) => [u.rate, u.to]), [['flat-rate', { note: 'PR #46: New', service_id: FLAT, duration: 900 }]]);
+      assert.match(await cli('plan', '--lines', linesFile(lines), '--format', 'table'), /\| 803 \| ledger \| 5 \| 40 \| unchanged \| 9 → 11 \|/);
     });
 
-    it('creates nothing, changes no rate and records no guess when the ledger is lost after the correction', async () => {
-      await planAndPush(lines);
+    it('creates nothing, changes nothing and records no guess when the ledger is lost after the correction', async () => {
+      const report = await planAndPush(lines);
       rmSync(ledgerFile());
       const first = await plan(lines);
-      assert.deepEqual([first.create, first.update, first.blocked], [[], [], []]);
-      assert.deepEqual(first.skip.find((s) => s.key === 'acme/widgets#48:2026-10-06'), { key: 'acme/widgets#48:2026-10-06', label: 'PR #48: Small', rate: 'hourly', existing_id: 803, reason: 'unrecorded entry' });
-      assert.deepEqual(first.skip.filter((s) => [801, 802].includes(s.existing_id)).map((s) => [s.existing_id, s.via, s.rate]), [[801, 'note', 'as stored'], [802, 'note', 'as stored']]);
+      assert.deepEqual([first.create, first.update, first.delete, first.blocked], [[], [], [], []]);
+      assert.deepEqual(first.skip.map((s) => [s.existing_id, s.via, s.rate]), [801, 803, 804, report.created[0].id, 806].map((id) => [id, 'note', 'as stored']));
       assert.throws(() => readFileSync(ledgerFile()), /ENOENT/);
-      const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
-      assert.match(table, /- PR #48: Small `acme\/widgets#48:2026-10-06` \(may be billed in entry 803, which the ledger does not record; not created, hourly\)/);
       assert.deepEqual(await plan(lines), first);
       assert.throws(() => readFileSync(ledgerFile()), /ENOENT/);
+    });
+
+    it('creates no shared line that an unrecorded former general entry of an earlier release may still bill', async () => {
+      server.state.entries.length = 0;
+      server.state.entries.push(held(900, at('2026-10-06 09:00:00'), 'PR #46: New', { duration: 2700 }));
+      const result = await plan([lines[1], lines[3]]);
+      assert.deepEqual([result.create, result.update, result.delete], [[], [], []]);
+      assert.deepEqual(result.skip, [
+        { key: 'acme/widgets#46:2026-10-06', label: 'PR #46: New', rate: 'as stored', existing_id: 900, via: 'note' },
+        { key: 'acme/widgets#48:2026-10-06', label: 'PR #48: Small', rate: 'hourly', existing_id: 900, reason: 'unrecorded entry' },
+      ]);
+      const table = await cli('plan', '--lines', linesFile([lines[1], lines[3]]), '--format', 'table');
+      assert.match(table, /- PR #48: Small `acme\/widgets#48:2026-10-06` \(may be billed in entry 900, which the ledger does not record; not created, hourly\)/);
     });
 
     it('records no note-only guess when a later push creates an entry beside it', async () => {
@@ -1321,8 +1357,7 @@ describe('freshbooks', () => {
       assert.deepEqual(ledger().entries, { 'acme/widgets#49:2026-10-04': [report.created[0].id] });
       const after = await plan(more);
       assert.deepEqual([after.create, after.update, after.blocked], [[], [], []]);
-      assert.deepEqual(after.skip.filter((s) => [801, 802].includes(s.existing_id)).map((s) => [s.existing_id, s.via]), [[801, 'note'], [802, 'note']]);
-      assert.equal(server.state.entries.find((e) => e.id === 802).service_id, FLAT);
+      assert.deepEqual(after.skip.filter((s) => [801, 803].includes(s.existing_id)).map((s) => [s.existing_id, s.via]), [[801, 'note'], [803, 'note']]);
     });
 
     it('still creates a shared line whose former general time no unrecorded entry can bill', async () => {
@@ -1687,9 +1722,7 @@ describe('freshbooks', () => {
     const ledgerFile = () => join(box.root, 'ledger.json');
     const writeLedger = (entries) => writeFileSync(ledgerFile(), JSON.stringify({ business_id: 77, entries }));
     const entryOf = (id) => server.state.entries.find((e) => e.id === id);
-    const pr = (date, number, hours, former = null, formerHours = null) => ({
-      ...line({ date, pr: number, hours }), former, former_billable_hours: formerHours, own_billable_hours: former ? hours - formerHours : null,
-    });
+    const pr = (date, number, hours, former = null) => ({ ...line({ date, pr: number, hours }), former });
     const durations = (result) => Object.fromEntries(result.update.filter((u) => 'duration' in u.to).map((u) => [u.id, [u.from.duration, u.to.duration]]));
 
     beforeEach(() => {
@@ -1743,8 +1776,8 @@ describe('freshbooks', () => {
       assert.deepEqual([entryOf(911).duration, entryOf(912).duration, server.puts().length], [1800, 7200, 0]);
     });
 
-    it('splits a former general day between the entries of its lines and its former general entry, so the day bills its lines once', async () => {
-      const lines = [pr('2026-10-20', 20, 0.5, 'primary', 0.2), pr('2026-10-20', 21, 0.4, 'shared', 0.1), pr('2026-10-20', 22, 0.1, 'shared', 0.1)];
+    it('bills each line of a former general day once: its own entry keeps the whole time, the former general entry goes, and a line with no entry gets one', async () => {
+      const lines = [pr('2026-10-20', 20, 0.5, 'primary'), pr('2026-10-20', 21, 0.4, 'shared'), pr('2026-10-20', 22, 0.1, 'shared')];
       writeLedger({ [lines[0].key]: [921], [lines[1].key]: [922], 'acme/widgets:2026-10-20': [923] });
       server.state.entries.push(
         held(921, lines[0].first_work, 'PR #20: Work', { duration: 3600 }),
@@ -1752,26 +1785,29 @@ describe('freshbooks', () => {
         held(923, at('2026-10-20 15:00:00'), 'PR #20: Work', { duration: 2700 }),
       );
       const result = await plan(lines);
-      assert.deepEqual(durations(result), { 921: [3600, 1080], 922: [900, 1080], 923: [2700, 1440] });
-      assert.equal(1080 + 1080 + 1440, lines.reduce((sum, l) => sum + l.billable_hours * 3600, 0));
-      assert.deepEqual(result.skip.map((s) => [s.key, s.reason]), [[lines[2].key, 'former general entry']]);
-      assert.deepEqual(result.create, []);
+      assert.deepEqual(durations(result), { 921: [3600, 1800], 922: [900, 1440] });
+      assert.deepEqual(result.delete.map((d) => [d.id, d.key, d.into, d.hours, d.via]), [[923, 'acme/widgets:2026-10-20', 921, 0.75, 'ledger']]);
+      assert.deepEqual(result.create.map((e) => [e.key, e.time_entry.duration]), [[lines[2].key, 360]]);
+      const planned = [...result.create.map((e) => e.time_entry.duration), ...result.update.map((u) => u.time_entry.duration)];
+      assert.equal(planned.reduce((sum, s) => sum + s, 0), lines.reduce((sum, l) => sum + l.billable_hours * 3600, 0));
+      assert.deepEqual([result.skip, result.kept, result.blocked], [[], [], []]);
     });
 
-    it('bills a former primary line with no entry of its own whole in its former general entry', async () => {
-      const lines = [pr('2026-10-21', 30, 0.5, 'primary', 0.25), pr('2026-10-21', 31, 0.5, 'shared', 0.25)];
+    it('makes the former general entry the entry of a primary line that has none of its own', async () => {
+      const lines = [pr('2026-10-21', 30, 0.5, 'primary'), pr('2026-10-21', 31, 0.5, 'shared')];
       writeLedger({ [lines[1].key]: [932], 'acme/widgets:2026-10-21': [931] });
       server.state.entries.push(
         held(931, at('2026-10-21 15:00:00'), 'PR #30: Work', { duration: 3600 }),
         held(932, lines[1].first_work, 'PR #31: Work', { duration: 900 }),
       );
       const result = await plan(lines);
-      assert.deepEqual(durations(result), { 931: [3600, 2700] });
-      assert.deepEqual(result.skip.map((s) => s.existing_id), [932]);
+      assert.deepEqual(durations(result), { 931: [3600, 1800], 932: [900, 1800] });
+      assert.deepEqual(result.update.map((u) => [u.id, u.key]), [[931, 'acme/widgets:2026-10-21'], [932, lines[1].key]]);
+      assert.deepEqual([result.create, result.delete, result.skip], [[], [], []]);
     });
 
     it('gives a former line its whole hours when its day has no former general entry', async () => {
-      const lines = [pr('2026-10-22', 40, 0.5, 'primary', 0.25)];
+      const lines = [pr('2026-10-22', 40, 0.5, 'primary')];
       writeLedger({ [lines[0].key]: [941] });
       server.state.entries.push(held(941, lines[0].first_work, 'PR #40: Work', { duration: 900 }));
       assert.deepEqual(durations(await plan(lines)), { 941: [900, 1800] });
@@ -1826,70 +1862,228 @@ describe('freshbooks', () => {
       assert.deepEqual(result.kept.map((k) => k.id), [982]);
     });
 
-    it('keeps the own entries of a day whose former general key has several entries, as well as those entries', async () => {
-      const lines = [pr('2026-10-20', 20, 0.5, 'primary', 0.2)];
-      writeLedger({ [lines[0].key]: [991], 'acme/widgets:2026-10-20': [992, 993] });
+    it('keeps the line entry of a day that holds several former general entries, and deletes those entries into it', async () => {
+      const lines = [pr('2026-10-20', 20, 0.5, 'primary')];
+      writeLedger({ [lines[0].key]: [999], 'acme/widgets:2026-10-20': [992, 993] });
       server.state.entries.push(
-        held(991, lines[0].first_work, 'PR #20: Work', { duration: 3600 }),
+        held(999, lines[0].first_work, 'PR #20: Work', { duration: 3600 }),
         held(992, at('2026-10-20 15:00:00'), 'PR #20: Work', { duration: 900 }),
         held(993, at('2026-10-20 16:00:00'), 'PR #20: Work', { duration: 900 }),
       );
       const result = await plan(lines);
-      assert.deepEqual(result.update, []);
-      assert.deepEqual(result.kept.map((k) => [k.id, k.reason]), [[991, 'several former entries'], [992, 'several former entries'], [993, 'several former entries']]);
-      await push(lines, result.approval);
-      assert.deepEqual([991, 992, 993].map((id) => entryOf(id).duration), [3600, 900, 900]);
+      assert.deepEqual(durations(result), { 999: [3600, 1800] });
+      assert.deepEqual(result.delete.map((d) => [d.id, d.into]), [[992, 999], [993, 999]]);
+      assert.deepEqual(result.kept, []);
     });
 
-    it('keeps the duration of every entry of a line that has several, and lists them', async () => {
+    it('keeps the former general entry with the lowest id when the line has none of its own', async () => {
+      const lines = [pr('2026-10-20', 20, 0.5, 'primary')];
+      writeLedger({ 'acme/widgets:2026-10-20': [995, 994] });
+      server.state.entries.push(
+        held(995, at('2026-10-20 15:00:00'), 'PR #20: Work', { duration: 900 }),
+        held(994, at('2026-10-20 16:00:00'), 'PR #20: Work', { duration: 900 }),
+      );
+      const result = await plan(lines);
+      assert.deepEqual(durations(result), { 994: [900, 1800] });
+      assert.deepEqual(result.delete.map((d) => [d.id, d.into]), [[995, 994]]);
+    });
+
+    it('keeps the entry with the lowest id of a line that has several, and deletes the others into it', async () => {
       const lines = [pr('2026-10-14', 12, 0.3)];
-      writeLedger({ [lines[0].key]: [961, 962] });
+      writeLedger({ [lines[0].key]: [962, 961] });
       server.state.entries.push(
-        held(961, lines[0].first_work, 'PR #12: Work', { duration: 1800 }),
         held(962, at('2026-10-14 15:00:00'), 'PR #12: Work', { duration: 900, billable: false }),
+        held(961, lines[0].first_work, 'PR #12: Work', { duration: 1800 }),
       );
       const result = await plan(lines);
-      assert.deepEqual(result.update.map((u) => [u.id, u.to]), [[962, { billable: true }]]);
-      assert.deepEqual(result.kept.map((k) => [k.id, k.reason]), [[961, 'several entries'], [962, 'several entries']]);
-      assert.match(await cli('plan', '--lines', linesFile(lines), '--format', 'table'), /- entry 961 `acme\/widgets#12:2026-10-14` \(0\.50 h, its line has several entries\)/);
-      delete entryOf(962).client_id;
+      assert.deepEqual(result.update.map((u) => [u.id, u.to]), [[961, { duration: 1080 }]]);
+      assert.deepEqual(result.delete.map((d) => [d.id, d.into, d.hours]), [[962, 961, 0.25]]);
+      delete entryOf(961).client_id;
       const incomplete = await plan(lines);
-      assert.match(incomplete.blocked.map((b) => b.reason).join('\n'), /did not return client_id for entry 962/);
-      assert.deepEqual(incomplete.kept.map((k) => k.id), [961]);
-      updateConfig(configPath, (raw) => {
-        raw.freshbooks.repos['acme/widgets'] = MAPPING;
-        raw.freshbooks.flat_rate_prs = { 'acme/widgets': [12] };
-      });
-      const noFlat = await plan(lines);
-      assert.match(noFlat.blocked.map((b) => b.reason).join('\n'), /has lines marked flat-rate but no flat-rate service mapped/);
-      assert.deepEqual(noFlat.kept, []);
+      assert.equal(incomplete.approval, null);
+      assert.match(incomplete.blocked.map((b) => b.reason).join('\n'), /did not return client_id for entry 961/);
     });
 
-    it('blocks an entry that would bill no time once its line is all former general time', async () => {
-      const lines = [pr('2026-10-23', 70, 0.25, 'primary', 0.25)];
+    for (const [what, billed, reason] of [
+      ['on an invoice', true, 'entry 972 is on an invoice, so the plan cannot delete it and move its time into entry 971'],
+      ['missing its billed field', undefined, 'the FreshBooks list returned no boolean billed field for entry 972, so the plan cannot tell whether it is on an invoice and cannot delete it'],
+      ['carrying billed as a string', 'false', 'the FreshBooks list returned no boolean billed field for entry 972, so the plan cannot tell whether it is on an invoice and cannot delete it'],
+      ['carrying billed as null', null, 'the FreshBooks list returned no boolean billed field for entry 972, so the plan cannot tell whether it is on an invoice and cannot delete it'],
+    ]) {
+      it(`blocks the deletion of an entry ${what}, names it, and gives no approval code`, async () => {
+        const lines = [pr('2026-10-23', 70, 0.25, 'primary')];
+        writeLedger({ [lines[0].key]: [971], 'acme/widgets:2026-10-23': [972] });
+        server.state.entries.push(held(971, lines[0].first_work, 'PR #70: Work'), held(972, at('2026-10-23 15:00:00'), 'PR #70: Work', { duration: 1800 }));
+        if (billed === undefined) delete entryOf(972).billed;
+        else entryOf(972).billed = billed;
+        const result = await plan(lines);
+        assert.equal(result.approval, null);
+        assert.deepEqual(result.delete, []);
+        assert.deepEqual(result.blocked, [{ action: 'delete', repo: 'acme/widgets', reason }]);
+        assert.match(await cli('plan', '--lines', linesFile(lines), '--format', 'table'), new RegExp(`Cannot delete: ${reason}\\.`));
+        await assert.rejects(push(lines, 'deadbeefdeadbeef'), /nothing was created or updated/);
+        assert.deepEqual([server.puts().length, entryOf(972).duration], [0, 1800]);
+      });
+    }
+
+    it('plans the deletion of an entry that is on no invoice', async () => {
+      const lines = [pr('2026-10-23', 70, 0.25, 'primary')];
       writeLedger({ [lines[0].key]: [971], 'acme/widgets:2026-10-23': [972] });
+      server.state.entries.push(held(971, lines[0].first_work, 'PR #70: Work'), held(972, at('2026-10-23 15:00:00'), 'PR #70: Work', { duration: 1800 }));
+      const result = await plan(lines);
+      assert.deepEqual([result.blocked, result.update], [[], []]);
+      assert.deepEqual(result.delete.map((d) => [d.id, d.into, d.hours]), [[972, 971, 0.5]]);
+      assert.match(result.approval, /^[0-9a-f]{16}$/);
+    });
+
+    it('refuses a line without whole active seconds, a PR line with an invalid issue, and lines estimated with other hour settings', async () => {
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5), active_seconds: undefined }]), /has no valid active_seconds; estimate again/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5), active_seconds: 1.5 }]), /has no valid active_seconds/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5), active_seconds: -1 }]), /has no valid active_seconds/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5), issue: 0, issue_repo: 'acme/widgets' }]), /has an invalid issue 0/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5), issue: 7 }]), /has an invalid issue_repo undefined; estimate again/);
+      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5), issue: 7, issue_repo: 'not a repo' }]), /has an invalid issue_repo "not a repo"/);
+      for (const settings of [{ ...HOURS, rounding_step_hours: 0 }, { ...HOURS, human_minutes_per_ai_hour: 30 }, undefined]) {
+        const path = join(box.root, `other-${Math.random().toString(36).slice(2)}.json`);
+        writeFileSync(path, JSON.stringify({ ...estimateOf([pr('2026-10-14', 12, 0.5)]), settings }));
+        await assert.rejects(cli('plan', '--lines', path), /they were estimated with .*, but the config holds .*; estimate again/);
+      }
+    });
+  });
+
+
+  describe('combining', () => {
+    const FLAT = 11;
+    const ledgerFile = () => join(box.root, 'ledger.json');
+    const writeLedger = (entries) => writeFileSync(ledgerFile(), JSON.stringify({ business_id: 77, entries }));
+    const entryOf = (id) => server.state.entries.find((e) => e.id === id);
+    const work = ({ date = '2026-10-19', kind = 'pr', number, issue = null, active, first = `${date} 10:00:00`, former = null }) => ({
+      repo: 'acme/widgets',
+      date,
+      kind,
+      pr: kind === 'pr' ? number : null,
+      issue: kind === 'issue' ? number : issue,
+      issue_repo: issue || kind === 'issue' ? 'acme/widgets' : null,
+      label: kind === 'issue' ? `Issue #${number}: Search` : `PR #${number}: Search`,
+      billable_hours: Math.ceil(active / 3 / 900) * 0.25,
+      active_seconds: active,
+      first_work: at(first),
+      key: `acme/widgets#${number}:${date}`,
+      former,
+    });
+    const created = (result) => result.create.map((e) => [e.key, e.keys, e.rate, e.time_entry.duration, e.time_entry.note, e.time_entry.service_id]);
+
+    beforeEach(() => {
+      server.state.services.push({ id: FLAT, name: 'Milestone', vis_state: 0 });
+      updateConfig(configPath, (raw) => {
+        raw.freshbooks.repos['acme/widgets'] = { ...MAPPING, flat_rate_service_id: FLAT };
+      });
+    });
+
+    it('makes one entry of an issue and the PR that closes it on one day, rounds their time up once, and takes the PR note on a tie', async () => {
+      const lines = [work({ kind: 'issue', number: 858, active: 900, first: '2026-10-19 09:00:00' }), work({ number: 885, issue: 858, active: 900 })];
+      assert.deepEqual(lines.map((l) => l.billable_hours), [0.25, 0.25]);
+      const result = await plan(lines);
+      assert.deepEqual(created(result), [['acme/widgets#885:2026-10-19', ['acme/widgets#858:2026-10-19', 'acme/widgets#885:2026-10-19'], 'hourly', 900, 'PR #885: Search', 9]]);
+      assert.equal(result.create[0].time_entry.started_at, at('2026-10-19 09:00:00'));
+      assert.deepEqual(result.totals, [{ rate: 'hourly', entries: 1, hours: 0.25 }, { rate: 'flat-rate', entries: 0, hours: 0 }]);
+      const bigger = await plan([{ ...lines[0], active_seconds: 1800, billable_hours: 0.25 }, lines[1]]);
+      assert.deepEqual(created(bigger).map((c) => [c[0], c[3], c[4]]), [['acme/widgets#858:2026-10-19', 900, 'Issue #858: Search']]);
+      const longer = await plan([{ ...lines[0], active_seconds: 2700, billable_hours: 0.25 }, lines[1]]);
+      assert.deepEqual(created(longer).map((c) => c[3]), [1800]);
+    });
+
+    it('makes one entry of two PRs that close one issue, and keeps a PR without an issue, another issue and another day apart', async () => {
+      const lines = [
+        work({ number: 30, issue: 7, active: 600 }),
+        work({ number: 31, issue: 7, active: 600 }),
+        work({ number: 32, active: 600 }),
+        work({ number: 33, issue: 8, active: 600 }),
+        work({ number: 34, issue: 7, active: 600, date: '2026-10-20' }),
+      ];
+      const result = await plan(lines);
+      assert.deepEqual(created(result).map((c) => [c[0], c[1].length, c[3]]), [
+        ['acme/widgets#30:2026-10-19', 2, 900],
+        ['acme/widgets#32:2026-10-19', 1, 900],
+        ['acme/widgets#33:2026-10-19', 1, 900],
+        ['acme/widgets#34:2026-10-20', 1, 900],
+      ]);
+      assert.equal(result.create.reduce((sum, e) => sum + e.time_entry.duration, 0), 3600);
+      assert.equal(lines.reduce((sum, l) => sum + l.billable_hours * 3600, 0), 4500);
+    });
+
+    it('keeps the entry of the line that gives the note, deletes the other entry of the combined line, and finds it again when another line grows largest', async () => {
+      const issue = work({ kind: 'issue', number: 858, active: 1800 });
+      const pull = work({ number: 885, issue: 858, active: 900 });
+      writeLedger({ [issue.key]: [1102], [pull.key]: [1101] });
+      server.state.entries.push(held(1101, pull.first_work, 'PR #885: Search'), held(1102, issue.first_work, 'Issue #858: Search'));
+      const result = await plan([issue, pull]);
+      assert.deepEqual(result.update, []);
+      assert.deepEqual(result.skip.map((s) => [s.key, s.existing_id]), [[issue.key, 1102]]);
+      assert.deepEqual(result.delete.map((d) => [d.id, d.key, d.into, d.date, d.note, d.hours]), [[1101, pull.key, 1102, '2026-10-19', 'PR #885: Search', 0.25]]);
+
+      server.state.entries.length = 0;
+      rmSync(ledgerFile());
+      const first = await planAndPush([{ ...issue, active_seconds: 900 }, { ...pull, active_seconds: 1800 }]);
+      assert.deepEqual(first.created.map((c) => c.key), [pull.key]);
+      const again = await plan([{ ...issue, active_seconds: 2700 }, pull]);
+      assert.deepEqual([again.create, again.delete], [[], []]);
+      assert.deepEqual(again.update.map((u) => [u.id, u.key, u.to]), [[first.created[0].id, pull.key, { duration: 1800 }]]);
+    });
+
+    it('never deletes an entry matched by note only, an unrecorded entry, or a recorded entry that no line matches', async () => {
+      const lines = [work({ number: 12, active: 5400, date: '2026-10-14' })];
+      writeLedger({ [lines[0].key]: [1201], 'acme/widgets#99:2026-10-14': [1203] });
       server.state.entries.push(
-        held(971, lines[0].first_work, 'PR #70: Work', { duration: 900 }),
-        held(972, at('2026-10-23 15:00:00'), 'PR #70: Work', { duration: 1800 }),
+        held(1201, lines[0].first_work, 'PR #12: Search'),
+        held(1202, at('2026-10-14 11:00:00'), 'PR #12: Search', { duration: 3600 }),
+        held(1203, at('2026-10-14 12:00:00'), 'PR #99: Gone'),
       );
       const result = await plan(lines);
-      assert.equal(result.approval, null);
-      assert.deepEqual(result.blocked.map((b) => b.reason), [
-        'entry 971 would bill no time, because all the hours of acme/widgets#70:2026-10-23 now belong to the former general entry of that day. Delete it in FreshBooks and remove it from the ledger',
-      ]);
-      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /would bill no time.*; nothing was created or updated/);
-      assert.equal(server.puts().length, 0);
+      assert.deepEqual(result.delete, []);
+      assert.deepEqual(result.update.map((u) => [u.id, u.to]), [[1201, { duration: 1800 }]]);
+      assert.deepEqual(result.kept.map((k) => k.id), [1203]);
+
+      rmSync(ledgerFile());
+      server.state.entries.length = 0;
+      const guessed = [work({ number: 13, active: 2700, date: '2026-10-15' })];
+      server.state.entries.push(held(1301, guessed[0].first_work, 'PR #13: Search'), held(1302, at('2026-10-15 11:00:00'), 'PR #13: Search', { duration: 3600 }));
+      const guess = await plan(guessed);
+      assert.deepEqual([guess.create, guess.update, guess.delete, guess.blocked], [[], [], [], []]);
+      assert.deepEqual(guess.skip.map((s) => [s.existing_id, s.via]), [[1301, 'note'], [1302, 'note']]);
     });
 
-    it('refuses a former line without its split hours, and split hours on a line that is not former', async () => {
-      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), former_billable_hours: undefined }]), /invalid former_billable_hours undefined; estimate again/);
-      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), own_billable_hours: 0.75 }]), /invalid own_billable_hours 0\.75/);
-      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), former_billable_hours: -0.25 }]), /invalid former_billable_hours -0\.25/);
-      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), former_billable_hours: 0 }]), /invalid former_billable_hours 0;/);
-      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.25), own_billable_hours: -0.25 }]), /invalid own_billable_hours -0\.25/);
-      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5), former_billable_hours: 0.25 }]), /invalid former_billable_hours 0\.25/);
-      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.5, 'primary', 0.0001) }]), /not whole seconds/);
-      await assert.rejects(plan([{ ...pr('2026-10-14', 12, 0.25, 'primary', 0.25), own_billable_hours: 0.25 }]), /do not add up to its billable_hours; estimate again/);
+    it('binds every deletion in the approval code', async () => {
+      const lines = [work({ number: 70, active: 2700, date: '2026-10-23', former: 'primary' })];
+      writeLedger({ [lines[0].key]: [971], 'acme/widgets:2026-10-23': [972] });
+      server.state.entries.push(held(971, lines[0].first_work, 'PR #70: Search'), held(972, at('2026-10-23 15:00:00'), 'PR #70: Search', { duration: 1800 }));
+      const { approval } = await plan(lines);
+      assert.match(approval, /^[0-9a-f]{16}$/);
+      entryOf(972).note = 'PR #70: Search, edited';
+      assert.notEqual((await plan(lines)).approval, approval);
+      entryOf(972).note = 'PR #70: Search';
+      entryOf(972).duration = 2700;
+      assert.notEqual((await plan(lines)).approval, approval);
+      entryOf(972).duration = 1800;
+      entryOf(972).service_id = FLAT;
+      assert.notEqual((await plan(lines)).approval, approval);
+      entryOf(972).service_id = 9;
+      assert.equal((await plan(lines)).approval, approval);
+      const [d] = (await plan(lines)).delete;
+      assert.notEqual(approvalCode(77, [], [], [d]), approvalCode(77, [], []));
+      assert.notEqual(approvalCode(77, [], [], [d]), approvalCode(77, [], [], [{ ...d, into: 970 }]));
+    });
+
+    it('keeps lines of one issue apart when their rates differ, and follows a changed mark on the next plan of the same lines', async () => {
+      const path = linesFile([work({ kind: 'issue', number: 858, active: 900 }), work({ number: 885, issue: 858, active: 900 })]);
+      const planOf = async () => JSON.parse(await cli('plan', '--lines', path));
+      assert.deepEqual(created(await planOf()).map((c) => [c[0], c[2]]), [['acme/widgets#885:2026-10-19', 'hourly']]);
+      await cli('flat-rate', '--lines', path, '--mark', 'acme/widgets#858');
+      const apart = await planOf();
+      assert.deepEqual(created(apart).map((c) => [c[0], c[2], c[3], c[5]]), [['acme/widgets#858:2026-10-19', 'flat-rate', 900, FLAT], ['acme/widgets#885:2026-10-19', 'hourly', 900, 9]]);
+      assert.match(await cli('plan', '--lines', path, '--format', 'table'), /The lines bill 0\.25 h hourly over 1 entry and 0\.25 h flat-rate over 1 entry: one entry per issue or PR, repo, day and rate\./);
+      await cli('flat-rate', '--lines', path, '--mark', 'acme/widgets#885');
+      assert.deepEqual(created(await planOf()).map((c) => [c[0], c[2], c[3], c[5]]), [['acme/widgets#885:2026-10-19', 'flat-rate', 900, FLAT]]);
     });
   });
 

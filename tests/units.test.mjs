@@ -653,7 +653,8 @@ describe('plan table', () => {
     key: `acme/widgets#${id}:2026-10-14`, id, date: '2026-10-14', rate, via: 'ledger', hours: from / 3600, from: { duration: from }, to: { duration: to },
     time_entry: { note: `PR #${id}: Work`, client_id: 5, project_id: 40 }, ...extra,
   });
-  const plan = (fields) => ({ business_id: 77, timezone: 'America/Phoenix', approval: 'abc', blocked: [], create: [], update: [], skip: [], kept: [], ...fields });
+  const plan = (fields) => ({ business_id: 77, timezone: 'America/Phoenix', approval: 'abc', blocked: [], create: [], update: [], delete: [], totals: [], skip: [], kept: [], ...fields });
+  const removal = (id, hours, service = { from: 9, to: 9 }) => ({ key: 'acme/widgets:2026-10-14', id, repo: 'acme/widgets', date: '2026-10-14', note: `PR #${id}: Work`, hours, into: 1, via: 'ledger', rate: 'hourly', service });
 
   it('shows the old and new hours of each duration change and sums them per rate', () => {
     const table = planTable(plan({ update: [update(1, 'hourly', 1800, 1080), update(2, 'hourly', 900, 1800), update(3, 'flat-rate', 3600, 2700)] }));
@@ -671,9 +672,21 @@ describe('plan table', () => {
   it('lists every entry whose duration it keeps, with the reason', () => {
     const table = planTable(plan({ kept: [
       { key: 'acme/widgets:2026-10-04', id: 1, hours: 0.5, reason: 'no line' },
-      { key: 'acme/widgets#2:2026-10-05', id: 2, hours: 0.25, reason: 'several entries' },
-      { key: 'acme/widgets#3:2026-10-06', id: 3, hours: null, reason: 'several former entries' },
+      { key: 'acme/widgets#3:2026-10-06', id: 3, hours: null, reason: 'no line' },
     ] }));
-    assert.match(table, /Duration kept as FreshBooks holds it: 3 entries\.\n- entry 1 `acme\/widgets:2026-10-04` \(0\.50 h, no line holds its time\)\n- entry 2 `acme\/widgets#2:2026-10-05` \(0\.25 h, its line has several entries\)\n- entry 3 `acme\/widgets#3:2026-10-06` \(unknown h, its day has several former general entries\)/);
+    assert.match(table, /Duration kept as FreshBooks holds it: 2 entries\.\n- entry 1 `acme\/widgets:2026-10-04` \(0\.50 h, no line holds its time\)\n- entry 3 `acme\/widgets#3:2026-10-06` \(unknown h, no line holds its time\)/);
+  });
+
+  it('lists the deletions in their own section by date and id, with their count, known hours and service change, and offers the code', () => {
+    const table = planTable(plan({ delete: [removal(5, 0.5, { from: 11, to: 9 }), removal(4, null), removal(3, 0.25)] }));
+    assert.match(table, /## Existing entries to delete\n\n\| Date \| Note \| Hours \| Entry \| Match \| Time moves into \| Service \|\n\|---\|---\|---:\|---:\|---\|---:\|---\|\n\| 2026-10-14 \| PR #3: Work \| 0\.25 \| 3 \| ledger \| entry 1 \| unchanged \|\n\| 2026-10-14 \| PR #4: Work \| unknown \| 4 \| ledger \| entry 1 \| unchanged \|\n\| 2026-10-14 \| PR #5: Work \| 0\.50 \| 5 \| ledger \| entry 1 \| 11 → 9 \|\n/);
+    assert.match(table, /To delete: 3 existing entries, 0\.75 h and 1 entry of unknown hours\./);
+    assert.doesNotMatch(table, /Nothing to create or update/);
+    assert.match(table, /Approval code: abc/);
+  });
+
+  it('sums the hours the lines bill per rate', () => {
+    const table = planTable(plan({ totals: [{ rate: 'hourly', entries: 2, hours: 33.75 }, { rate: 'flat-rate', entries: 1, hours: 0.25 }] }));
+    assert.match(table, /The lines bill 33\.75 h hourly over 2 entries and 0\.25 h flat-rate over 1 entry: one entry per issue or PR, repo, day and rate\./);
   });
 });
