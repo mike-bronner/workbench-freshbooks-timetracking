@@ -175,11 +175,20 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
 
 - An entry with no match is created.
 - A line that only shares former general time (`former: shared`) is left out
-  of its entry when an unrecorded entry on the same day and project carries
-  the note of the primary entry, because that entry may bill it. The table
-  names it under its own key, and the totals leave it out. The other lines of
-  its entry combine and round as usual. A line that shares an invoiced former
-  general entry is settled instead.
+  of its entry when neither the ledger nor a tag records its own key and an
+  unrecorded entry on the same day and project carries the note of the
+  primary entry, because that entry may bill it. The table names it under its
+  own key, and the totals leave it out. The other lines of its entry combine
+  and round as usual. A line that shares an invoiced former general entry is
+  settled instead.
+- Step 4 and the shared-line check judge each line by its own keys only,
+  never by the keys of the other lines of its entry. The push records an
+  entry it creates under the key of its entry, so a line left out once stays
+  out on every later plan of the same lines.
+- When an unrecorded entry with the note of the primary entry appears only
+  after a push, a shared line that the ledger does not record under its own
+  key is left out from then on. The update row of its entry shows the lower
+  hours, and the list of skipped entries names the line.
 - A line that step 4 matches is left out of its entry, because the entry it
   matched may already bill it, by hand or as a create whose answer was lost.
   The table skips it as "matched by note only", under its own label. The other
@@ -364,7 +373,8 @@ delete" line per problem:
   records it. When the ledger cannot drop it, the report names the id to
   remove.
 - A former general entry that survives moves from its `owner/repo:<date>` key
-  to the key of its entry. That happens after a full push, or at a plan with
+  to the key of its primary line, so that line stays recorded and step 4
+  never matches it by note. That happens after a full push, or at a plan with
   nothing to change. When the move fails after a push, the report says so,
   and the next `plan.sh` makes it.
 

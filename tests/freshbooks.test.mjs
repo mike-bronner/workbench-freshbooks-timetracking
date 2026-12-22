@@ -2138,7 +2138,7 @@ describe('freshbooks', () => {
       assert.equal((await plan(lines)).approval, approval);
     });
 
-    it('lets a former general entry join its combination when the primary line is not the largest, and keys it under the largest line', async () => {
+    it('lets a former general entry join its combination when the primary line is not the largest, and keys it under the primary line', async () => {
       const issue = work({ kind: 'issue', number: 858, active: 2700 });
       const pull = work({ number: 885, issue: 858, active: 900, former: 'primary' });
       writeLedger({ 'acme/widgets:2026-10-19': [1150] });
@@ -2146,9 +2146,9 @@ describe('freshbooks', () => {
       const result = await plan([issue, pull]);
       assert.deepEqual([result.create, result.delete], [[], []]);
       assert.deepEqual(result.update.map((u) => [u.id, u.key, u.to]), [[1150, 'acme/widgets:2026-10-19', { duration: 1800 }]]);
-      assert.deepEqual(result.rekey, [{ id: 1150, from: 'acme/widgets:2026-10-19', to: issue.key }]);
+      assert.deepEqual(result.rekey, [{ id: 1150, from: 'acme/widgets:2026-10-19', to: pull.key }]);
       await push([issue, pull], result.approval);
-      assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries, { [issue.key]: [1150] });
+      assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries, { [pull.key]: [1150] });
 
       server.state.entries.length = 0;
       writeLedger({ 'acme/widgets:2026-10-19': [1150], [issue.key]: [1151] });
@@ -2235,6 +2235,94 @@ describe('freshbooks', () => {
         const report = await push(lines, result.approval);
         assert.deepEqual(report.created.map((c) => c.key), [issue.key]);
         assert.deepEqual([entryOf(8001).duration, server.puts().length, server.deletes().length], [3600, 0, 0]);
+      });
+
+      it('keeps the shared line withheld under its own key after the push records the issue line it closes', async () => {
+        const primary = work({ number: 80, active: 2700, date: '2026-10-26', former: 'primary' });
+        const shared = work({ number: 81, issue: 9, active: 2700, date: '2026-10-26', former: 'shared' });
+        const issue = work({ kind: 'issue', number: 9, active: 1800, date: '2026-10-26' });
+        const lines = [primary, shared, issue];
+        server.state.entries.push(held(8001, at('2026-10-26 15:00:00'), 'PR #80: Search', { duration: 3600 }));
+        const first = await plan(lines);
+        const report = await push(lines, first.approval);
+        const [{ id }] = report.created;
+        assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries, { [issue.key]: [id] });
+        const again = await plan(lines);
+        assert.deepEqual([again.blocked, again.create, again.update, again.delete, again.rekey], [[], [], [], [], []]);
+        assert.deepEqual(again.skip, [
+          { key: primary.key, label: 'PR #80: Search', rate: 'as stored', existing_id: 8001, via: 'note' },
+          { key: issue.key, label: 'Issue #9: Search', rate: 'hourly', existing_id: id },
+          { key: shared.key, label: 'PR #81: Search', rate: 'hourly', existing_id: 8001, reason: 'unrecorded entry' },
+        ]);
+        assert.deepEqual([entryOf(id).duration, entryOf(8001).duration], [billed([issue]), 3600]);
+        assert.deepEqual(again.totals, [{ rate: 'hourly', entries: 1, hours: billed([issue]) / 3600 }, { rate: 'flat-rate', entries: 0, hours: 0 }]);
+      });
+
+      it('keeps a line matched by note only out of its entry after the push records the rest of its combination', async () => {
+        const issue = work({ kind: 'issue', number: 36, active: 5400 });
+        const pull = work({ number: 46, issue: 36, active: 900 });
+        server.state.entries.push(held(4603, at('2026-10-19 12:00:00'), 'PR #46: Search'));
+        const first = await plan([issue, pull]);
+        const [{ id }] = (await push([issue, pull], first.approval)).created;
+        const again = await plan([issue, pull]);
+        assert.deepEqual([again.blocked, again.create, again.update, again.delete, again.rekey], [[], [], [], [], []]);
+        assert.deepEqual(again.skip, [
+          { key: pull.key, label: 'PR #46: Search', rate: 'as stored', existing_id: 4603, via: 'note' },
+          { key: issue.key, label: 'Issue #36: Search', rate: 'hourly', existing_id: id },
+        ]);
+        assert.deepEqual([entryOf(id).duration, entryOf(4603).duration], [billed([issue]), 900]);
+      });
+
+      it('keeps a primary line out of note-only matching after the push moves its former general entry to its own key', async () => {
+        const issue = work({ kind: 'issue', number: 858, active: 2700 });
+        const pull = work({ number: 885, issue: 858, active: 900, former: 'primary' });
+        writeLedger({ 'acme/widgets:2026-10-19': [1150] });
+        server.state.entries.push(held(1150, at('2026-10-19 15:00:00'), 'PR #885: Search'), held(1160, at('2026-10-19 16:00:00'), 'PR #885: Search'));
+        const first = await plan([issue, pull]);
+        assert.deepEqual(first.update.map((u) => [u.id, u.to]), [[1150, { duration: billed([issue, pull]) }]]);
+        await push([issue, pull], first.approval);
+        assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries, { [pull.key]: [1150] });
+        const again = await plan([issue, pull]);
+        assert.deepEqual([again.blocked, again.create, again.update, again.delete, again.rekey], [[], [], [], [], []]);
+        assert.deepEqual(again.skip, [{ key: issue.key, label: 'Issue #858: Search', rate: 'hourly', existing_id: 1150 }]);
+        assert.deepEqual([entryOf(1150).duration, entryOf(1160).duration], [billed([issue, pull]), 900]);
+      });
+
+      it('does not withhold a shared line whose own key the ledger records or a tag carries', async () => {
+        const primary = work({ number: 80, active: 2700, date: '2026-10-26', former: 'primary' });
+        const shared = work({ number: 81, issue: 9, active: 2700, date: '2026-10-26', former: 'shared' });
+        const issue = work({ kind: 'issue', number: 9, active: 1800, date: '2026-10-26' });
+        const lines = [primary, shared, issue];
+        const unrecorded = held(8001, at('2026-10-26 15:00:00'), 'PR #80: Search', { duration: 3600 });
+        for (const [ledger, note, via] of [[{ [shared.key]: [8101] }, 'PR #81: Search', 'ledger'], [{}, 'PR #81: Search [wbi:acme/widgets#81:2026-10-26]', 'tag']]) {
+          server.state.entries.length = 0;
+          writeLedger(ledger);
+          server.state.entries.push(unrecorded, held(8101, at('2026-10-26 11:00:00'), note));
+          const result = await plan(lines);
+          assert.deepEqual(result.blocked, []);
+          assert.deepEqual(result.skip, [{ key: primary.key, label: 'PR #80: Search', rate: 'as stored', existing_id: 8001, via: 'note' }]);
+          assert.deepEqual(result.update.map((u) => [u.id, u.key, u.via, u.to.duration]), [[8101, shared.key, via, billed([shared, issue])]]);
+          assert.deepEqual([result.create, result.delete], [[], []]);
+        }
+      });
+
+      it('shows the shared line it withholds and the lower hours of its entry when an unrecorded entry appears after the push', async () => {
+        const primary = work({ number: 80, active: 2700, date: '2026-10-26', former: 'primary' });
+        const largest = work({ number: 81, issue: 9, active: 2700, date: '2026-10-26', former: 'shared' });
+        const smaller = work({ number: 82, issue: 10, active: 900, date: '2026-10-26', former: 'shared' });
+        const issues = [work({ kind: 'issue', number: 9, active: 1800, date: '2026-10-26' }), work({ kind: 'issue', number: 10, active: 2700, date: '2026-10-26' })];
+        const lines = [primary, largest, smaller, ...issues];
+        const report = await push(lines, (await plan(lines)).approval);
+        const ids = Object.fromEntries(report.created.map((c) => [c.key, c.id]));
+        assert.deepEqual(Object.keys(ids).sort(), [primary.key, largest.key, issues[1].key].sort());
+        server.state.entries.push(held(8001, at('2026-10-26 15:00:00'), 'PR #80: Search', { duration: 3600 }));
+        const again = await plan(lines);
+        assert.deepEqual([again.blocked, again.create, again.delete], [[], [], []]);
+        assert.deepEqual(again.update.map((u) => [u.id, u.key, u.from, u.to]), [[ids[issues[1].key], issues[1].key, { duration: billed([smaller, issues[1]]) }, { duration: billed([issues[1]]) }]]);
+        assert.deepEqual(again.skip.filter((s) => s.reason), [{ key: smaller.key, label: 'PR #82: Search', rate: 'hourly', existing_id: 8001, reason: 'unrecorded entry' }]);
+        const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
+        assert.match(table, new RegExp(`\\| 2026-10-26 \\| Issue #10: Search \\| ${(billed([smaller, issues[1]]) / 3600).toFixed(2)} → ${(billed([issues[1]]) / 3600).toFixed(2)} \\| hourly \\| ${ids[issues[1].key]} \\| ledger \\|`));
+        assert.match(table, /- PR #82: Search `acme\/widgets#82:2026-10-26` \(may be billed in entry 8001, which the ledger does not record; not created, hourly\)/);
       });
 
       it('sweeps a repo whose only line is matched by note only as it sweeps the same repo with a certain line', async () => {

@@ -360,8 +360,11 @@ Below the sections, these lines sum the plan:
   push skips. A line "matched by note only" is skipped under its own label,
   and the rate of its entry stays as FreshBooks holds it. A line "may be billed in entry …, which the ledger
   does not record; not created" names a line the plan left out of its entry,
-  under its own key, because an unrecorded entry may bill it. The other lines
-  of that entry are still created. Mention it to Mike in one sentence.
+  under its own key, because an unrecorded entry may bill it. The plan judges
+  that line by its own key alone, so it stays out after the push records the
+  other lines of its entry. The other lines of that entry are still created,
+  or an update row lowers the hours of their entry when the unrecorded entry
+  appeared after an earlier push. Mention it to Mike in one sentence.
 
 The last line is the approval code. A plan whose only change is a deletion
 also has one. When the plan cannot go ahead, the table instead ends with one
@@ -600,7 +603,7 @@ and deleted, and whether the push finished. Then:
     removes `id` from `key` in `ledger.json` before a rerun, or the next plan
     blocks on it.
 - For `ledger`, every change is in FreshBooks, but the ledger could not move
-  a former general entry to the key of the entry it now bills. A rerun of
+  a former general entry to the key of its primary line. A rerun of
   `plan.sh` records it.
 - List the `not_attempted` keys, and say that a rerun of this skill picks them
   up, because the plan skips every entry that FreshBooks already holds as
