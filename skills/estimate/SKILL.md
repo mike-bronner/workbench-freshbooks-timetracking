@@ -24,27 +24,57 @@ only asks, shows and confirms.
   pass one.
 - Pass a value Mike typed to a script in single quotes. A date must look like
   `YYYY-MM-DD`, a repo like `owner/name`, and an id must be digits only. If a
-  typed value does not fit, say so and ask again.
-- When a script fails, show its error message in one sentence and ask how to go
-  on. Never retry without his pick.
+  typed value does not fit, say so in the text of the question that asks
+  again.
+- When a script fails, put its error message, in one sentence, in the text of
+  the question that asks how to go on. Never retry without his pick.
 - Write to Mike in short, full sentences. Lead with the answer.
+
+## Show first, ask later
+
+Mike never sees text that you write before an AskUserQuestion call in the
+same turn. Claude Code does not deliver it, and a dialog preview does not
+bring it back. Mike sees only the final message of a turn that ends with no
+question, and the question, labels and descriptions of a dialog. So never ask
+a question that depends on text written earlier in the same turn:
+
+- Put short content inside the question. An error, a warning, a count, the
+  unattributed hours, a dropped typed name, a refusal reason or a one-line
+  confirmation goes in the question text, in one sentence each.
+- Show long content in its own turn. The review table is the final message of
+  its turn, and ends with one plain line that tells Mike how to go on, such as
+  `Send any message, such as "next", to get the approval question.` That line
+  asks for no decision. Call no tool after that message, and ask no question
+  in that turn.
+- Write a turn's final message only after every script of the turn has run.
+- Ask the question in the next turn. Read Mike's message first. If it asks a
+  question, answer it as the final message of that turn, end with the same
+  line again, and open no dialog on top of the answer. If it asks for
+  something else, such as a change of a flat-rate mark or of the selection, do
+  that first, through the step that handles it. Otherwise ask the question.
+- When a message to Mike has no question after it, as in step 9, it is the
+  final message of the turn.
 
 ## The approval rule
 
 `push.sh` creates FreshBooks entries and updates existing ones. Run it only
 under all of these conditions:
 
-1. You showed Mike the review table from `plan.sh` in this run.
-2. Right after that table, Mike picked "Apply these changes" in an
-   AskUserQuestion.
-3. You pass the approval code printed in that same table, and the same lines
+1. The review table from `plan.sh` was the final message of an earlier turn in
+   this run, with only the line that tells Mike how to go on after it.
+2. Nothing changed since that table: not the range, the repos, a mapping, a
+   flat-rate mark or the lines file.
+3. In a later turn, Mike picked "Apply these changes" in the AskUserQuestion
+   of step 6, which names the approval code of that table.
+4. You pass the approval code printed in that same table, and the same lines
    file that `plan.sh` read.
 
 Never pick for Mike, never take approval from prose or from an earlier run,
-and never reuse a code. If anything changes after his pick, such as the range,
-the repos, a mapping, a flat-rate mark or the lines file, that pick no longer
-counts. Run
-`plan.sh` again, show the new table and ask again.
+and never reuse a code. Mike's message between the table and the question is
+never approval, even when it says "yes" or "apply". If anything changes after
+the table or after his pick, that table and that pick no longer count. Run
+`plan.sh` again, show the new table as step 5 says, and ask again in a later
+turn.
 
 ## Step 1: Check the setup
 
@@ -64,8 +94,8 @@ Ask: "Which dates do you want to bill?" Use the choices as options, in the
 printed order, with their label and description. Tell Mike in the question that
 Other takes any past range, typed as `YYYY-MM-DD to YYYY-MM-DD`.
 
-If `range.sh` fails, show its error and ask Mike to type the range through
-Other, with the options "Try again" and "Stop".
+If `range.sh` fails, put its error in the question text, and ask Mike to type
+the range through Other, with the options "Try again" and "Stop".
 
 ## Step 3: Choose the repos
 
@@ -84,7 +114,8 @@ It prints JSON with these fields:
 
 If `repos` is empty, tell Mike that the range has no billable activity, and
 stop. Mention each warning, and the unattributed AI hours when they are above
-zero, in one sentence each.
+zero, in one sentence each, in the text of the first question of this step,
+or in the final message when the step stops.
 
 Offer only repos from this list. AskUserQuestion takes 2 to 4 options per
 question and at most 4 questions per call. Every list on every path below, of
@@ -102,8 +133,9 @@ orgs or of repos, goes through one of these two forms:
     87".
   - Tell Mike in each question that he may pick any number, and that Other
     with "none" skips the batch. Other may also name a repo as `owner/name`.
-    Keep a typed name only when it is in `repos`, and tell Mike which typed
-    names you dropped.
+    Keep a typed name only when it is in `repos`. Name the typed names you
+    dropped in the text of the next question, or at the top of the review
+    table message when no question comes first.
 
 Choose the flow by the number of repos:
 
@@ -127,8 +159,10 @@ Choose the flow by the number of repos:
 
   For "Repo by repo", ask the whole list of repos, 16 per call, until it ends.
 
-Confirm the selection in one sentence: the number of repos, and their names
-when there are 10 or fewer. If the selection is empty, stop.
+If the selection is empty, tell Mike, and stop. Otherwise confirm the
+selection in one sentence: the number of repos, and their names when there
+are 10 or fewer. Put that sentence in the text of the next question, or at
+the top of the review table message when no question comes first.
 
 ## Step 4: Map each unmapped repo
 
@@ -156,8 +190,9 @@ Map the unmapped repos one at a time. For each repo:
 2. Ask for the client. Then ask for the project, offering only the projects
    whose `client_id` is that client or empty. Then ask "Which service is for
    hourly work on `<repo>`?", offering the project's `service_ids` when it has
-   any, and every service when it has none. If the client has no project, tell
-   Mike and ask him to pick another client or to stop.
+   any, and every service when it has none. If the client has no project, say
+   so in the text of the question that asks him to pick another client or to
+   stop.
 3. Ask "Does `<repo>` have a flat-rate service?" with the options "Yes" and
    "No". The description of "Yes" says that lines Mike marks as flat-rate are
    logged there as billable entries at that service's rate, so a $0 service
@@ -165,7 +200,8 @@ Map the unmapped repos one at a time. For each repo:
    every line is billed hourly until a flat-rate service is mapped. On "Yes",
    ask "Which service is for flat-rate work on `<repo>`?", offering the same
    services as for the hourly service, without the hourly one. If none is
-   left, tell Mike and go on with "No".
+   left, go on with "No", and say so in the text of the next question, or at
+   the top of the review table message when no question comes first.
 4. Each pick of a client, project or service is a single pick, with
    `multiSelect` false:
    - When the list holds one item, ask "Use `<item>`?" with the options "Yes"
@@ -183,8 +219,8 @@ Map the unmapped repos one at a time. For each repo:
    ```
 
    `map.sh` checks every id against FreshBooks, and refuses a flat-rate service
-   that equals the hourly one. If it refuses them, show the reason and ask
-   again for that repo.
+   that equals the hourly one. If it refuses them, put the reason in the text
+   of the question that asks again for that repo.
 
 If Mike stops the mapping, ask whether to drop the unmapped repos from the
 selection or to stop. After the last mapping, run `unmapped.sh` again with the
@@ -201,7 +237,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/bin/plan.sh" --lines '<lines file>' --format table
 ```
 
 If the `warnings` list in the lines file is not empty, mention each warning
-in one sentence before the table.
+in one sentence above the table.
 
 The plan table has one section per repo with the entries to create, in order
 of first work, with a total per repo. Each line shows:
@@ -261,25 +297,48 @@ code. When the plan cannot go ahead, the table instead ends with one "Cannot
 create" or "Cannot update" line per problem, and "No approval code until every
 "Cannot" line above is fixed."
 
-Copy the whole table into your reply, unchanged. If it says "Nothing to create
-or update.", tell Mike that FreshBooks already holds every line as planned,
-and stop.
+If the table says "Nothing to create or update.", tell Mike that FreshBooks
+already holds every line as planned, and stop.
+
+Otherwise the review table message is the final message of this turn, under
+"Show first, ask later". Write it only after `plan.sh` has printed, in this
+order:
+
+1. Each sentence this step and the steps before it asked for, above the
+   table.
+2. The whole table, unchanged.
+3. When the table ends with an approval code, the line
+   `Send any message, such as "next", to get the approval question.` When it
+   ends with "Cannot" lines, the line
+   `Send any message, such as "next", to choose how to fix the "Cannot" lines.`
+
+Call no tool after this message, and ask no question in this turn. Step 6
+asks in a later turn. Every flow that shows the table again, in steps 6, 7
+and 8, shows it this way.
 
 ## Step 6: Ask for approval
 
-When the table ends with an approval code, ask right after the table: "Apply
-these changes in FreshBooks?" Use the numbers from the "To create" and "To
-update" lines in the question. The options are:
+This step never runs in the turn that showed the review table. In the turn
+after the review table message, read Mike's message first, as "Show first,
+ask later" says. His message is never approval. If it asks a question, answer it as the
+final message of the turn, end with the same line as the table, and ask
+nothing. If it asks to change a flat-rate mark or the selection, go to step 7
+or step 3. Otherwise ask the question below.
+
+When the table ends with an approval code, ask: "Apply these changes in
+FreshBooks?" Use the numbers from the "To create" and "To update" lines, and
+the approval code, in the question. The options are:
 
 - "Apply these changes": the description says it creates and updates exactly
-  the entries in the table above, under approval code `<code>`.
+  the entries in the review table of the earlier message, under approval code
+  `<code>`.
 - "Change flat-rate marks": go to step 7.
 - "Change the selection": go back to step 3 with the same range.
 - "Stop": create and update nothing.
 
-When the table has no approval code, ask right after the table: "How do you
-want to fix the "Cannot" lines?" Name the repos of the "Cannot" lines in the
-question. The options are:
+When the table has no approval code, ask: "How do you want to fix the
+"Cannot" lines?" Name the repos of the "Cannot" lines in the question. The
+options are:
 
 - "Map a flat-rate service": offer it only when a "Cannot create" or "Cannot
   update" line says that a repo has no flat-rate service. Go to step 8.
@@ -298,8 +357,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/bin/push.sh" --lines '<lines file>' --approve '<code
 `push.sh` builds the plan again, and creates and updates nothing when the code
 does not match. If it exits with "the approval code does not match", FreshBooks, the
 lines or a flat-rate mark changed since the table. Do not pass any other code.
-Run `plan.sh` again, show the new table and ask again in this step. Then go to
-step 9.
+Run `plan.sh` again, and show the new table as step 5 says, with one sentence
+above it that says the code no longer matched. Ask again in this step, in a
+later turn. When `push.sh` prints its report, go to step 9.
 
 ## Step 7: Change flat-rate marks
 
@@ -351,8 +411,9 @@ in the printed order, through the two forms of step 3:
   to 4 of 9". Each option has the `ref` as label, and the `label` and
   `description` from the script as description. Other with "none" skips the
   batch. Other may also name an item by its `ref`. Keep a typed item only
-  when it is in the list you asked, and tell Mike which typed items you
-  dropped.
+  when it is in the list you asked. Name the typed items you dropped in the
+  text of the next question, or above the review table when no question
+  comes first.
 
 Then save all picks in one run, with one `--mark` or `--clear` per picked
 item:
@@ -362,12 +423,13 @@ bash "${CLAUDE_PLUGIN_ROOT}/bin/flat-rate.sh" --lines '<lines file>' --mark '<ow
 bash "${CLAUDE_PLUGIN_ROOT}/bin/flat-rate.sh" --lines '<lines file>' --clear '<owner/name#number>'
 ```
 
-If Mike picked nothing, save nothing. If the script refuses an item, show its
-reason. It saves nothing in that case, so ask the list again.
+If Mike picked nothing, save nothing. If the script refuses an item, it saves
+nothing, so ask the list again, with its reason in the text of the first
+question.
 
 On "Back to the table" and after a save, run `plan.sh` with `--format table`
-again, as in step 5. Show the new table and ask again in step 6. The earlier
-approval code no longer counts.
+again, and show the new table as step 5 says. Step 6 asks again in a later
+turn. The earlier approval code no longer counts.
 
 ## Step 8: Map a flat-rate service
 
@@ -378,8 +440,9 @@ and `service_id`. Run `bash "${CLAUDE_PLUGIN_ROOT}/bin/choices.sh"` once.
 Ask "Which service is for flat-rate work on `<repo>`?", with the single-pick
 rules of step 4. Offer the services of the mapped project without the hourly
 `service_id`, or every service but the hourly one when the project lists no
-services. If no service is left, tell Mike, and go back to step 6 with the
-same table.
+services. If no service is left, go back to step 6 with the same table, and
+ask its question about the "Cannot" lines again, with one sentence in the
+question text that says no flat-rate service is left for `<repo>`.
 
 Save the mapping with the repo's own client, project and hourly service, and
 the picked flat-rate service:
@@ -388,9 +451,10 @@ the picked flat-rate service:
 bash "${CLAUDE_PLUGIN_ROOT}/bin/map.sh" --repo '<owner/name>' --client '<client_id>' --project '<project_id>' --service '<service_id>' --flat-rate-service '<flat-rate id>'
 ```
 
-If `map.sh` refuses it, show the reason and ask again for that repo. After the
-last repo, run `plan.sh` with `--format table` again, as in step 5. Show the
-new table and ask again in step 6.
+If `map.sh` refuses it, put the reason in the text of the question that asks
+again for that repo. After the last repo, run `plan.sh` with `--format table`
+again, and show the new table as step 5 says. Step 6 asks again in a later
+turn.
 
 ## Step 9: Report the result
 

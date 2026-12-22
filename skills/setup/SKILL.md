@@ -21,14 +21,42 @@ every write and every FreshBooks call. This skill only asks, shows and confirms.
   show one, and never pass one as an argument. No step needs one. If Mike pastes
   a secret into the conversation anyway, do not repeat it. Tell him that the
   transcript now holds it, and that he must create a new secret in the
-  FreshBooks developer page and run this setup again.
+  FreshBooks developer page and run this setup again. Say it in the text of
+  the next question, or in the final message when no question follows.
 - Never edit the config file yourself. `configure.sh` validates every value
   and saves it.
 - Pass a value Mike typed to a script in single quotes. If the value holds a
-  single quote, a space or a line break, it is not valid. Say so and ask again.
-- When a script fails, show its error message to Mike in one sentence and ask
-  how to go on. Never retry a failed step without his pick.
+  single quote, a space or a line break, it is not valid. Say so in the text
+  of the question that asks again.
+- When a script fails, put its error message, in one sentence, in the text of
+  the question that asks how to go on. Never retry a failed step without his
+  pick.
 - Write to Mike in short, full sentences. Lead with the answer.
+
+## Show first, ask later
+
+Mike never sees text that you write before an AskUserQuestion call in the
+same turn. Claude Code does not deliver it, and a dialog preview does not
+bring it back. Mike sees only the final message of a turn that ends with no
+question, and the question, labels and descriptions of a dialog. So never ask
+a question that depends on text written earlier in the same turn:
+
+- Put short content inside the question. An error, a refusal reason, the
+  steps that are done, the hour settings or a one-line confirmation goes in
+  the question text.
+- Show long content that Mike must act on in its own turn. The registration
+  steps of step 5 and the login steps of step 7 are the final message of
+  their turn, and end with the plain line
+  `Send any message, such as "next", to get the next question.` That line
+  asks for no decision. Call no tool after that message, and ask no question
+  in that turn.
+- Write a turn's final message only after every script of the turn has run.
+- Ask the question in the next turn. Read Mike's message first. If it asks a
+  question, answer it as the final message of that turn, end with the same
+  line again, and open no dialog on top of the answer. Otherwise ask the
+  question.
+- When a message to Mike has no question after it, as in step 8, it is the
+  final message of the turn.
 
 ## Step 1: Read the current state
 
@@ -63,25 +91,27 @@ Step 3 always runs, because it never changes a config that exists. Setup never
 changes the repo mappings in `freshbooks.mapped_repos`.
 
 - If every step is missing, run steps 3 to 8 in order.
-- If some steps are done, tell Mike in one or two sentences which steps are
-  done, and that the config and its repo mappings stay as they are. Then ask
-  one AskUserQuestion with `multiSelect` true: "Which finished steps do you
-  want to redo?" Offer only the finished steps. Tell him in the question that
-  answering Other with "none" keeps them all. When only one step is finished,
-  ask "Redo `<step>`?" with "No" and "Yes" instead. Run each missing step and
-  each picked step, in order, and then step 8.
+- If some steps are done, ask one AskUserQuestion with `multiSelect` true:
+  "Which finished steps do you want to redo?" Offer only the finished steps.
+  Tell him in the question text, in one or two sentences, which steps are
+  done, and that the config and its repo mappings stay as they are. Tell him
+  there too that answering Other with "none" keeps them all. When only one
+  step is finished, ask "Redo `<step>`?" with "No" and "Yes" instead, with
+  the same sentences in its text. Run each missing step and each picked step,
+  in order, and then step 8.
 
 ## Step 3: Create the config
 
 Run `bash "${CLAUDE_PLUGIN_ROOT}/bin/init-config.sh"`. It prints `config_path`
 and `created`. When `created` is true, tell Mike that the config now exists at
-that path. When it is false, the existing config stays unchanged, so say
-nothing about it.
+that path, in the text of the next question. When it is false, the existing
+config stays unchanged, so say nothing about it.
 
 ## Step 4: Hour settings
 
-Run `status.sh` again for the current values. Show them to Mike as a short
-list:
+Run `status.sh` again for the current values. Ask: "Keep these hour
+settings?" with the options "Keep them" and "Change some". The question text
+names each current value in a short list:
 
 - Billable minutes per hour of agent time (default 20)
 - Idle gap in minutes, above which a pause does not count (default 15)
@@ -91,8 +121,6 @@ list:
   `timezone_follows_system` is true, write "follows this machine, now
   `<timezone>`". When it is false, write "pinned to `<timezone>`", and add
   that the work day stays on that zone when the machine moves.
-
-Ask: "Keep these hour settings?" with the options "Keep them" and "Change some".
 
 If Mike picks "Change some", ask one AskUserQuestion with four questions. Put
 the current value first in each, marked "(current)", and the default second
@@ -121,7 +149,8 @@ For "Follow this machine", pass `--timezone system`. That saves no zone, so
 the config follows the machine. For a pinned zone, pass the zone name. A
 change between following and pinning counts as a change, even when the zone
 name stays the same. The script prints the saved values. Confirm them in one
-sentence.
+sentence, in the text of the next question, or in the final message of step 8
+when no question comes first.
 
 ## Step 5: Register the FreshBooks app
 
@@ -137,9 +166,12 @@ reaches that program instead of the login. Save it:
 bash "${CLAUDE_PLUGIN_ROOT}/bin/configure.sh" --redirect-uri '<uri>'
 ```
 
-If the script refuses the URI, show its reason and ask again.
+If the script refuses the URI, put its reason in the text of the question
+that asks again.
 
-Then show Mike these steps, with the saved URI written out:
+Then show Mike these steps, with the saved URI written out, as the final
+message of the turn, under "Show first, ask later". End it with the line that
+tells him how to go on, and ask nothing in this turn:
 
 1. Open https://my.freshbooks.com/#/developer and create an app, or open the
    one you made before.
@@ -156,9 +188,10 @@ Then show Mike these steps, with the saved URI written out:
    - `user:time_entries:write`
 4. Save the app, and copy its client id. Do not copy the client secret here.
 
-Ask: "Paste the app's client id into Other. The client id is not secret, but
-the client secret is, so do not paste that." Offer "Keep the current client id"
-first when one is set, and "Stop setup for now". Save the answer:
+In the next turn, ask: "Paste the app's client id into Other. The client id
+is not secret, but the client secret is, so do not paste that." Offer "Keep
+the current client id" first when one is set, and "Stop setup for now". Save
+the answer:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/bin/configure.sh" --client-id '<client id>'
@@ -172,9 +205,10 @@ pasted-secret rule above.
 The secret goes from a macOS dialog straight into the keychain. It never passes
 through this conversation, a command argument or a transcript.
 
-Tell Mike that a macOS dialog with a hidden field will open, and that he
-pastes the client secret from the FreshBooks developer page there. Ask: "Open
-the secret dialog now?" with the options "Open the dialog" and "Skip for now".
+Ask: "Open the secret dialog now?" with the options "Open the dialog" and
+"Skip for now". Say in the question text that a macOS dialog with a hidden
+field will open, and that he pastes the client secret from the FreshBooks
+developer page there.
 
 On "Open the dialog", run:
 
@@ -186,17 +220,25 @@ On success it prints `client_secret saved to the keychain.` and nothing else.
 
 If the dialog failed or Mike cancelled it, offer the terminal route. Run
 `echo "${CLAUDE_PLUGIN_ROOT}/bin/store-secret.sh"` to get the full path of the
-installed script, and show Mike the command `bash '<that path>'`. Tell him to run it in a separate terminal window, not with `!` in Claude Code,
-because a `!` command runs inside this conversation. The script asks for the
-secret with hidden input. Then ask: "Did the script say the secret was saved?"
-with the options "Yes, it is saved" and "Stop setup for now".
+installed script. Then ask: "Did the script say the secret was saved?" with
+the options "Yes, it is saved" and "Stop setup for now". Put all of this in
+the question text, before the question:
+
+- that the dialog failed or was cancelled, and saved nothing;
+- the command `bash '<that path>'`, written out;
+- that he runs it in a separate terminal window, not with `!` in Claude Code,
+  because a `!` command runs inside this conversation;
+- that the script asks for the secret with hidden input.
 
 After either route, run `status.sh` and check that `client_secret_saved` is
-true. If it is false, tell Mike and ask whether to try again or stop.
+true. If it is false, say so in the text of the question that asks whether to
+try again or stop.
 
 ## Step 7: Log in
 
-Tell Mike what happens next, in a short list:
+Tell Mike what happens next, in a short list, as the final message of the
+turn, under "Show first, ask later". End it with the line that tells him how
+to go on, and ask nothing in this turn:
 
 - The browser opens the FreshBooks approval page.
 - After he approves, the browser warns once about the local certificate. He
@@ -209,34 +251,39 @@ Tell Mike what happens next, in a short list:
   in the FreshBooks developer page by hand. Nothing listens on the redirect URI
   until `login.sh` runs, so that link goes nowhere.
 
-Ask: "Start the FreshBooks login now?" with the options "Start the login" and
-"Skip for now". On "Start the login", run this with a Bash timeout of 330000
-milliseconds:
+In the next turn, ask: "Start the FreshBooks login now?" with the options
+"Start the login" and "Skip for now". On "Start the login", run this with a
+Bash timeout of 330000 milliseconds:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/bin/login.sh"
 ```
 
 The script prints the approval URL on stderr. If the browser did not open,
-show Mike that URL. On success it prints JSON with `logged_in`, `business_id`,
-`account_id` and the business `name`.
+show Mike that URL in the text of the next question, or in the final message
+when no question follows. On success it prints JSON with `logged_in`,
+`business_id`, `account_id` and the business `name`.
 
-When it fails:
+When it fails, each fact below goes in the text of the question that follows
+it:
 
 - If the error says the login has several businesses, it lists each business
   id and name. Ask Mike which business the entries go to, with one option per
   business, and save it with
   `bash "${CLAUDE_PLUGIN_ROOT}/bin/configure.sh" --business-id '<id>'`. Then
   ask whether to run the login again.
-- If the error names missing scopes, tell Mike to add those scopes to the app
-  in the developer page, and ask whether to run the login again.
-- If the error says the port is already in use by another process, show the
-  error. Go back to Step 5, ask for another redirect URI with a free port, and
-  tell Mike to set the same URI on the FreshBooks app. Then ask whether to run
-  the login again.
+- If the error names missing scopes, ask whether to run the login again. The
+  question text names those scopes, and tells Mike to add them to the app in
+  the developer page first.
+- If the error says the port is already in use by another process, go back
+  to step 5, and put the error in the text of its redirect URI question, which
+  asks for another URI with a free port. After the save, ask whether to run
+  the login again. That question text tells Mike to set the same URI on the
+  FreshBooks app first.
 - If no callback arrived within 5 minutes, ask whether to run the login again.
-  If the browser showed a FreshBooks error about the redirect URI, check that
-  the app's URI matches the saved one exactly, path included.
+  The question text says that no callback arrived. It also says that, if the
+  browser showed a FreshBooks error about the redirect URI, the app's URI must
+  match the saved one exactly, path included.
 
 ## Step 8: Confirm
 
