@@ -264,7 +264,7 @@ describe('git fallback', () => {
     const result = estimate({
       agents: [], resolveRepo: () => null, lookupRefs: () => new Map(), config: c,
       range: buildRange('2026-10-01', '2026-10-31', c.timezone),
-      prs: [{ repo: 'acme/widgets', number: 5, title: 'Big', url: null, headRefName: 'big', linkedIssue: null, createdAt: 0, closedAt: null, updatedAt: 0, commits: [Date.parse(at('2026-10-02 10:00:00'))], commitCount: 150 }],
+      prs: [{ repo: 'acme/widgets', number: 5, title: 'Big', url: null, headRefName: 'big', linkedIssue: null, createdAt: 0, closedAt: null, updatedAt: 0, commits: [Date.parse(at('2026-10-02 10:00:00'))], commitCount: 150, authored: [{ t: Date.parse(at('2026-10-02 10:00:00')), login: 'mikebronner' }] }],
     });
     assert.deepEqual(result.warnings, ['acme/widgets#5: only the first 1 of 150 commits were read']);
     assert.equal(result.repos[0].lines[0].source, 'git');
@@ -419,19 +419,16 @@ describe('attribution of session time that matches no PR', () => {
     const result = estimate({
       agents: [work('2026-10-14')], prs: [two], config: c, range, lookupRefs: () => new Map(), resolveRepo: () => 'acme/one', lookupCommits: () => [two],
     });
-    assert.deepEqual(result.repos[0].lines.map((l) => [l.date, l.pr, l.active_seconds, l.key]), [
-      ['2026-10-14', 2, 1500, 'acme/one#2:2026-10-14'],
-      ['2026-10-16', 2, 900, 'acme/one#2:2026-10-16'],
+    assert.deepEqual(result.repos[0].lines.map((l) => [l.date, l.pr, l.active_seconds, l.key, l.source]), [
+      ['2026-10-14', 2, 1500, 'acme/one#2:2026-10-14', 'session'],
+      ['2026-10-16', 2, 900, 'acme/one#2:2026-10-16', 'git'],
     ]);
   });
 
-  it('gives no git time to a commit up to one idle gap after a run of unmatched work, whoever made it, and starts the next one after the run', () => {
-    const others = (local) => {
-      const three = prOn(3, 'b3', [commit(local, 'someone')]);
-      return run([owned('2026-10-14'), work('2026-10-14')], [prOn(1, 'b1'), three], [three]).lines.map((l) => [l[2], l[3]]);
-    };
-    assert.deepEqual(others('2026-10-14 10:25:00'), [[1, 1200]]);
-    assert.deepEqual(others('2026-10-14 10:25:01'), [[1, 600], [3, 1500]]);
+  it('gives no git time to a commit up to one idle gap after a run of unmatched work, and starts the next one after the run', () => {
+    const after = (local) => run([owned('2026-10-14'), work('2026-10-14')], [prOn(1, 'b1'), prOn(3, 'b3', [commit(local)])], []).lines.map((l) => [l[2], l[3]]);
+    assert.deepEqual(after('2026-10-14 10:25:00'), [[1, 1200]]);
+    assert.deepEqual(after('2026-10-14 10:25:01'), [[1, 600], [3, 1500]]);
   });
 
   it('keeps a PR that takes session time through its branch free of git-fallback time on every day', () => {
@@ -563,10 +560,13 @@ describe('git-fallback time beside session time', () => {
   const agent = (id, times, { branch = 'main', cwd = '/r1', prompts = [] } = {}) => ({
     key: id, sessionId: id, agentId: 'main', prompts, points: times.map((t) => ({ t: ms(t), cwd, branch })),
   });
-  const prOn = (number, branch, times = []) => ({
-    repo: 'acme/one', number, title: `PR ${number}`, url: null, headRefName: branch, linkedIssue: null, createdAt: 0, closedAt: null, updatedAt: 0,
-    commits: times.map(ms), commitCount: times.length, authored: times.map((t) => ({ t: ms(t), login: 'mikebronner' })),
-  });
+  const prOn = (number, branch, times = []) => {
+    const authored = times.map((c) => (typeof c === 'string' ? { t: ms(c), login: 'mikebronner' } : { t: ms(c.t), login: c.login }));
+    return {
+      repo: 'acme/one', number, title: `PR ${number}`, url: null, headRefName: branch, linkedIssue: null, createdAt: 0, closedAt: null, updatedAt: 0,
+      commits: authored.map((a) => a.t), commitCount: authored.length, authored,
+    };
+  };
   const seven = { type: 'issue', number: 7, title: 'Issue 7', url: null, updatedAt: ms('2026-10-14 12:00:00') };
   const run = (agents, prs, found = prs) => estimate({
     agents, prs, config: c, range, lookupCommits: () => found,
@@ -616,6 +616,23 @@ describe('git-fallback time beside session time', () => {
     const with3 = (time) => run([afternoon({ branch: 'b1' })], [prOn(1, 'b1'), prOn(3, 'b3', [day(time)])]);
     assert.deepEqual(with3('14:00:00'), [['acme/one', '2026-10-14', 1, 1800, 'session']]);
     assert.deepEqual(with3('13:59:59'), [['acme/one', '2026-10-14', 3, 900, 'git'], ['acme/one', '2026-10-14', 1, 1800, 'session']]);
+  });
+
+  it('gives git time only to commits by the authors in any letter case, or with no login, and none to another person', () => {
+    const by = (login) => run([], [prOn(3, 'b3', [{ t: day('14:00:00'), login }])]);
+    assert.deepEqual(by('someone'), []);
+    assert.deepEqual(by('MikeBronner'), [['acme/one', '2026-10-14', 3, 900, 'git']]);
+    assert.deepEqual(by(null), [['acme/one', '2026-10-14', 3, 900, 'git']]);
+  });
+
+  it('lets a commit by another person neither shorten nor extend the lead-in of an author', () => {
+    const someone = (time) => ({ t: day(time), login: 'someone' });
+    assert.deepEqual(run([], [prOn(3, 'b3', [someone('13:55:00'), day('14:00:00')])]), [['acme/one', '2026-10-14', 3, 900, 'git']]);
+    assert.deepEqual(run([], [prOn(3, 'b3', [day('13:30:00'), someone('13:40:00'), day('13:50:00')])]), [['acme/one', '2026-10-14', 3, 1800, 'git']]);
+  });
+
+  it('marks a line session when session time reaches it after its git time', () => {
+    assert.deepEqual(run([work], [prOn(4, 'b4', [day('14:00:00')])], []), [['acme/one', '2026-10-14', 4, 1500, 'session']]);
   });
 
   it('bills a commit shortly after one that session work explains only for the time between them', () => {
