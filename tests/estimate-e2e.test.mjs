@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
 import { run } from '../lib/cli.mjs';
-import { config, fakeGh, gitRepo, issue, pr, sandbox, transcript } from './lib/fixtures.mjs';
+import { at, config, fakeGh, gitRepo, issue, pr, sandbox, transcript } from './lib/fixtures.mjs';
 
 const SCRATCH_SESSION = '11111111-2222-3333-4444-555555555555';
 
@@ -152,5 +152,26 @@ describe('estimate over a fixture month', () => {
     await estimate('2026-10-01', '2026-10-31');
     assert.equal(gh.calls[0].variables.q, 'is:pr author:mikebronner updated:>=2026-09-30 created:<=2026-11-01');
     assert.deepEqual(gh.calls.filter((c) => /repo:/.test(c.variables.q ?? '')).map((c) => c.variables.q), ['is:pr repo:acme/widgets updated:>=2026-09-30 created:<=2026-11-01']);
+  });
+});
+
+describe('estimate at the start of a range', () => {
+  it('reads a transcript that ended within one idle gap before the range, so a commit just after it earns no git time', async () => {
+    const box = sandbox();
+    try {
+      const widgets = gitRepo(join(box.root, 'code', 'widgets'), 'git@github.com:acme/widgets.git');
+      const projects = join(box.root, 'projects');
+      const path = join(projects, '-code-widgets', 's1.jsonl');
+      transcript(path, { sessionId: 's1', cwd: widgets, branch: 'main', times: ['2026-09-30 23:45:00', '2026-09-30 23:55:00'] });
+      const lastWrite = new Date(at('2026-09-30 23:55:00'));
+      utimesSync(path, lastWrite, lastWrite);
+      const configPath = join(box.root, 'config.json');
+      writeFileSync(configPath, JSON.stringify(config()));
+      const gh = fakeGh({ prs: [pr({ number: 5, headRefName: 'b5', commits: ['2026-10-01 00:05:00'] })] });
+      const result = JSON.parse(await run(['estimate', '--from', '2026-10-01', '--to', '2026-10-01', '--config', configPath, '--projects-dir', projects], { gh }));
+      assert.deepEqual(result.repos, []);
+    } finally {
+      box.cleanup();
+    }
   });
 });

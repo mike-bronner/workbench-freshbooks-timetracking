@@ -279,11 +279,16 @@ bin/push.sh --lines lines.json --approve <code>
    with its branches, such as "Work on branch main".
 7. A billable PR with no session time from steps 2 and 3 gets git-sourced
    time from its commit times: the same gap rule, plus one idle gap of
-   lead-in before each burst. A commit made during a run of unmatched work in
+   lead-in before each burst. A commit made during a run of session work in
    that repo, or within one idle gap after it, gets no git time, whoever made
-   it, because that run already bills the work. So git time never overlaps
-   such a run. On a day where a PR has both session and git time, the two
-   add up on one line, marked as session time.
+   it and whichever line that run went to, because the run already bills the
+   work. This holds for a run that ended just before the range starts, so
+   `estimate.sh` also reads the transcripts written in the idle gap before the
+   range. A later commit within one idle gap of such a commit gets only the
+   time between the two. So git time never overlaps session time in that repo,
+   and never reaches back before the range. Session work in another repo does
+   not count. On a day where a PR has both session and git time, the two add
+   up on one line, marked as session time.
 
 Each line carries an internal key: `owner/repo#<PR or issue>:<date>`, or
 `owner/repo:<date>` for a branch line. The repo in a key is always lower case,

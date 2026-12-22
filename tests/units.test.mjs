@@ -556,6 +556,76 @@ describe('attribution of session time that matches no PR', () => {
   });
 });
 
+describe('git-fallback time beside session time', () => {
+  const c = config();
+  const range = buildRange('2026-10-01', '2026-10-31', c.timezone);
+  const ms = (local) => Date.parse(at(local));
+  const agent = (id, times, { branch = 'main', cwd = '/r1', prompts = [] } = {}) => ({
+    key: id, sessionId: id, agentId: 'main', prompts, points: times.map((t) => ({ t: ms(t), cwd, branch })),
+  });
+  const prOn = (number, branch, times = []) => ({
+    repo: 'acme/one', number, title: `PR ${number}`, url: null, headRefName: branch, linkedIssue: null, createdAt: 0, closedAt: null, updatedAt: 0,
+    commits: times.map(ms), commitCount: times.length, authored: times.map((t) => ({ t: ms(t), login: 'mikebronner' })),
+  });
+  const seven = { type: 'issue', number: 7, title: 'Issue 7', url: null, updatedAt: ms('2026-10-14 12:00:00') };
+  const run = (agents, prs, found = prs) => estimate({
+    agents, prs, config: c, range, lookupCommits: () => found,
+    resolveRepo: (cwd) => ({ '/r1': 'acme/one', '/r2': 'acme/two' })[cwd],
+    lookupRefs: () => new Map([['acme/one#7', seven]]),
+  }).repos.flatMap((r) => r.lines.map((l) => [l.repo, l.date, l.pr ?? l.issue, l.active_seconds, l.source]));
+  const work = agent('w', ['2026-10-14 10:00:00', '2026-10-14 10:10:00']);
+  const afternoon = (options) => agent('a', ['2026-10-14 14:00:00', '2026-10-14 14:10:00', '2026-10-14 14:20:00', '2026-10-14 14:30:00'], options);
+  const day = (time) => `2026-10-14 ${time}`;
+
+  it('gives no git time to a commit made during session work that a named issue holds', () => {
+    const two = prOn(2, 'b2', [day('10:20:00'), day('14:20:00')]);
+    assert.deepEqual(run([work, afternoon({ prompts: ['fix #7'] })], [two]), [
+      ['acme/one', '2026-10-14', 2, 600, 'session'],
+      ['acme/one', '2026-10-14', 7, 1800, 'session'],
+    ]);
+  });
+
+  it('gives no git time to a commit made during session work that another PR holds by its branch', () => {
+    const two = prOn(2, 'b2', [day('10:20:00'), day('14:20:00')]);
+    assert.deepEqual(run([work, afternoon({ branch: 'b1' })], [prOn(1, 'b1'), two], [two]), [
+      ['acme/one', '2026-10-14', 2, 600, 'session'],
+      ['acme/one', '2026-10-14', 1, 1800, 'session'],
+    ]);
+  });
+
+  it('gives no git time to a PR with no session time for a commit made during session work of another line', () => {
+    assert.deepEqual(run([afternoon({ branch: 'b1' })], [prOn(1, 'b1'), prOn(3, 'b3', [day('14:20:00')])]), [
+      ['acme/one', '2026-10-14', 1, 1800, 'session'],
+    ]);
+  });
+
+  it('gives no git time to a commit within one idle gap after session work that ended before the range, and bills nothing before the range', () => {
+    const late = agent('late', ['2026-09-30 23:45:00', '2026-09-30 23:55:00']);
+    assert.deepEqual(run([late], [prOn(2, 'b2', ['2026-10-01 00:05:00'])]), []);
+    assert.deepEqual(run([late], [prOn(2, 'b2', ['2026-10-01 00:10:01'])]), [['acme/one', '2026-10-01', 2, 601, 'git']]);
+  });
+
+  it('keeps git time for a commit in one repo beside session work in another', () => {
+    assert.deepEqual(run([afternoon({ cwd: '/r2' })], [prOn(3, 'b3', [day('14:20:00')])]), [
+      ['acme/two', '2026-10-14', null, 1800, 'session'],
+      ['acme/one', '2026-10-14', 3, 900, 'git'],
+    ]);
+  });
+
+  it('gives no git time to a commit exactly at the start of session work, but bills one a second earlier', () => {
+    const with3 = (time) => run([afternoon({ branch: 'b1' })], [prOn(1, 'b1'), prOn(3, 'b3', [day(time)])]);
+    assert.deepEqual(with3('14:00:00'), [['acme/one', '2026-10-14', 1, 1800, 'session']]);
+    assert.deepEqual(with3('13:59:59'), [['acme/one', '2026-10-14', 3, 900, 'git'], ['acme/one', '2026-10-14', 1, 1800, 'session']]);
+  });
+
+  it('bills a commit shortly after one that session work explains only for the time between them', () => {
+    assert.deepEqual(run([afternoon({ branch: 'b1' })], [prOn(1, 'b1'), prOn(3, 'b3', [day('14:44:00'), day('14:50:00')])]), [
+      ['acme/one', '2026-10-14', 1, 1800, 'session'],
+      ['acme/one', '2026-10-14', 3, 360, 'git'],
+    ]);
+  });
+});
+
 describe('plan table', () => {
   const update = (id, rate, from, to, extra = {}) => ({
     key: `acme/widgets#${id}:2026-10-14`, id, date: '2026-10-14', rate, via: 'ledger', hours: from / 3600, from: { duration: from }, to: { duration: to },
