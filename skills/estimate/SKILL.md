@@ -322,8 +322,21 @@ This step never runs in the turn that showed the review table. In the turn
 after the review table message, read Mike's message first, as "Show first,
 ask later" says. His message is never approval. If it asks a question, answer it as the
 final message of the turn, end with the same line as the table, and ask
-nothing. If it asks to change a flat-rate mark or the selection, go to step 7
-or step 3. Otherwise ask the question below.
+nothing. If it asks for any change that the approval rule names, make that
+change first, through the step that handles it:
+
+- The range: go back to step 2.
+- The repos: go back to step 3 with the same range.
+- The mapping of a repo, its flat-rate service included: run `choices.sh` as
+  step 4 says, and then items 2 to 5 of step 4 for that repo, even when it is
+  mapped.
+- A flat-rate mark: go to step 7.
+
+Each of these changes ends in a new table, shown as step 5 says, and a new
+question in a later turn. If he asks for a change that no step makes, such as
+the hours of one entry, say so as the final message of the turn. Name the
+changes this skill can make, end with the same line as the table, and ask
+nothing. Otherwise ask the question below.
 
 When the table ends with an approval code, ask: "Apply these changes in
 FreshBooks?" Use the numbers from the "To create" and "To update" lines, and

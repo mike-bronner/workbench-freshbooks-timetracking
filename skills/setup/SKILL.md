@@ -45,11 +45,11 @@ a question that depends on text written earlier in the same turn:
   steps that are done, the hour settings or a one-line confirmation goes in
   the question text.
 - Show long content that Mike must act on in its own turn. The registration
-  steps of step 5 and the login steps of step 7 are the final message of
-  their turn, and end with the plain line
-  `Send any message, such as "next", to get the next question.` That line
+  steps of step 5 are the final message of their turn, and end with the plain
+  line `Send any message, such as "next", to get the next question.` That line
   asks for no decision. Call no tool after that message, and ask no question
-  in that turn.
+  in that turn. The login message of step 7 ends its turn too, but the login
+  itself wakes you, so it ends with the line that step gives.
 - Write a turn's final message only after every script of the turn has run.
 - Ask the question in the next turn. Read Mike's message first. If it asks a
   question, answer it as the final message of that turn, end with the same
@@ -236,36 +236,57 @@ try again or stop.
 
 ## Step 7: Log in
 
-Tell Mike what happens next, in a short list, as the final message of the
-turn, under "Show first, ask later". End it with the line that tells him how
-to go on, and ask nothing in this turn:
+`login.sh` listens on the redirect URI until the callback arrives or 5 minutes
+pass. Mike must see the approval URL while it listens, so the login runs in
+the background, and its URL ends a turn of its own.
 
-- The browser opens the FreshBooks approval page.
-- After he approves, the browser warns once about the local certificate. He
-  continues to localhost anyway. In Chrome that is "Advanced" and then
-  "Proceed to localhost". In Safari it is "Show Details" and then "visit this
-  website".
-- The script catches the code by itself and saves the login to the keychain.
-  It waits up to 5 minutes.
-- The login must start here, from setup. Do not open the app's authorize link
-  in the FreshBooks developer page by hand. Nothing listens on the redirect URI
-  until `login.sh` runs, so that link goes nowhere.
+1. Ask: "Start the FreshBooks login now?" with the options "Start the login"
+   and "Skip for now". Say in the question text that the login opens the
+   FreshBooks approval page and waits up to 5 minutes for his approval. On
+   "Skip for now", go to step 8.
+2. On "Start the login", run this with the Bash option `run_in_background`
+   set to true and a timeout of 330000 milliseconds:
 
-In the next turn, ask: "Start the FreshBooks login now?" with the options
-"Start the login" and "Skip for now". On "Start the login", run this with a
-Bash timeout of 330000 milliseconds:
+   ```bash
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/login.sh" 2>&1
+   ```
 
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/bin/login.sh"
-```
+3. Read the output of that background command every few seconds, for up to 30
+   seconds, until it holds the line that starts with `Open this URL`. The
+   approval URL is the line after it. Take nothing else from the output.
+   - If the command ends first, it failed before it listened. Handle its error
+     as the failures below say, in this turn.
+   - If 30 seconds pass with no URL, stop that command by its task id. Then ask
+     whether to run the login again, and say in the question text that the
+     login printed no approval URL.
+4. Write the final message of the turn, and call no tool after it. It holds:
+   - The approval URL, written out in full. If the browser did not open by
+     itself, he opens this URL.
+   - That after he approves, the browser warns once about the local
+     certificate, and he continues to localhost anyway. In Chrome that is
+     "Advanced" and then "Proceed to localhost". In Safari it is "Show
+     Details" and then "visit this website".
+   - That he must use this URL, and not the app's authorize link in the
+     FreshBooks developer page. Only this login listens for the callback.
+   - The plain line `Setup goes on by itself when the login ends, within 5
+     minutes. You do not need to send a message.`
 
-The script prints the approval URL on stderr. If the browser did not open,
-show Mike that URL in the text of the next question, or in the final message
-when no question follows. On success it prints JSON with `logged_in`,
-`business_id`, `account_id` and the business `name`.
+   The approval URL is no secret. Never show the rest of the output, and never
+   ask for the address the browser lands on after approval, because it holds
+   the login code.
+5. Claude Code wakes you when the background command ends. Read its whole
+   output then. On success, it holds JSON with `logged_in`, `business_id`,
+   `account_id` and the business `name`. Go to step 8. A failure exits with an
+   error message, and the failures below say how to go on.
 
-When it fails, each fact below goes in the text of the question that follows
-it:
+If Mike sends a message while the login still runs, answer it as the final
+message of that turn, with the approval URL again and the same last line. Ask
+no question and start no second login while one runs. If he asks to stop the
+login, stop the command by its task id, and then ask whether to run the login
+again.
+
+Each failure below ends in a question in the turn that read the error. Each
+fact goes in the text of the question that follows it:
 
 - If the error says the login has several businesses, it lists each business
   id and name. Ask Mike which business the entries go to, with one option per
@@ -284,6 +305,12 @@ it:
   The question text says that no callback arrived. It also says that, if the
   browser showed a FreshBooks error about the redirect URI, the app's URI must
   match the saved one exactly, path included.
+- For any other error, ask whether to run the login again, with the error in
+  one sentence in the question text.
+
+Each question that asks whether to run the login again has the options "Run
+the login again" and "Skip for now". "Run the login again" starts this step
+again at item 2. "Skip for now" goes to step 8.
 
 ## Step 8: Confirm
 
