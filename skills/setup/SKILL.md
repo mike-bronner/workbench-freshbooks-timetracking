@@ -118,8 +118,9 @@ names each current value in a short list:
 
 - Billable minutes per hour of agent time (default 20)
 - Idle gap in minutes, above which a pause does not count (default 15)
-- Rounding step in hours, which each line rounds up to (default 0, no step:
-  each line bills its exact share in whole seconds)
+- Rounding step in hours, which each FreshBooks entry rounds up to once the
+  work of one issue or PR on one day is combined (default 0, no step: each
+  entry bills its exact time in whole seconds)
 - Timezone that decides the work day (default: follow this machine). When
   `timezone_follows_system` is true, write "follows this machine, now
   `<timezone>`". When it is false, write "pinned to `<timezone>`", and add

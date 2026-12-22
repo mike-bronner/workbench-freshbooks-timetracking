@@ -467,25 +467,19 @@ describe('attribution of session time that matches no PR', () => {
     assert.deepEqual(lines.map((l) => [l[2], l[3], l[4]]), [[2, 150, 'shared'], [3, 450, 'primary']]);
   });
 
-  it('gives a former line the billable hours of its former time and of its own time apart', () => {
+  it('marks a line that took over former time as primary, bills it whole, and prints only the fields the plan reads', () => {
     const exact = config({ authors: ['mikebronner'], rounding_step_hours: 0 });
     const result = estimate({
       agents: [owned('2026-10-14'), work('2026-10-14')], prs: [prOn(1, 'b1')], config: exact, range, lookupRefs: () => new Map(),
       resolveRepo: () => 'acme/one', lookupCommits: () => [],
     });
-    assert.deepEqual(result.repos[0].lines.map((l) => [l.former, l.billable_hours * 3600, l.former_billable_hours * 3600, l.own_billable_hours * 3600]), [['primary', 400, 200, 200]]);
+    assert.deepEqual(result.repos[0].lines.map((l) => [l.former, l.billable_hours * 3600]), [['primary', 400]]);
     assert.equal(result.repos[0].billable_hours * 3600, 400);
+    assert.deepEqual(Object.keys(result.repos[0].lines[0]).sort(), [
+      'active_seconds', 'ai_hours', 'billable_hours', 'date', 'first_work', 'former', 'issue', 'issue_repo', 'key', 'kind', 'label', 'pr', 'repo', 'source', 'url',
+    ]);
     const plain = run([owned('2026-10-14')], [prOn(1, 'b1')]);
     assert.deepEqual(plain.lines.map((l) => l[4]), [null]);
-  });
-
-  it('takes the own hours of a former line as its billable hours less its former hours, so the parts never bill more than the line', () => {
-    const stepped = config({ authors: ['mikebronner'], human_minutes_per_ai_hour: 60, rounding_step_hours: 0.25 });
-    const result = estimate({
-      agents: [agent('o', ['2026-10-14 08:00:00', '2026-10-14 08:05:00'], 'b1'), agent('w', ['2026-10-14 10:00:00', '2026-10-14 10:05:00'])],
-      prs: [prOn(1, 'b1')], config: stepped, range, lookupRefs: () => new Map(), resolveRepo: () => 'acme/one', lookupCommits: () => [],
-    });
-    assert.deepEqual(result.repos[0].lines.map((l) => [l.former, l.billable_hours, l.former_billable_hours, l.own_billable_hours]), [['primary', 0.25, 0.25, 0]]);
   });
 
   it('totals the billable hours of a repo in whole seconds', () => {

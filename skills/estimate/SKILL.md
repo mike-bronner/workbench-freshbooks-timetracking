@@ -1,6 +1,6 @@
 ---
 name: estimate
-description: Turn a date range of AI development work into FreshBooks time entries. Asks for the range and the repos, maps unmapped repos to a FreshBooks client, project, hourly service and optional flat-rate service, shows the review table, lets Mike mark PRs, issues and branch days as flat-rate, and creates new entries and corrects existing ones, including relabelling older tagged notes, only after Mike approves that exact table.
+description: Turn a date range of AI development work into FreshBooks time entries. Asks for the range and the repos, maps unmapped repos to a FreshBooks client, project, hourly service and optional flat-rate service, shows the review table with one entry per issue or PR per day, lets Mike mark PRs, issues and branch days as flat-rate, and creates new entries, corrects existing ones, including relabelling older tagged notes, and deletes surplus entries whose time moves into another entry, only after Mike approves that exact table.
 ---
 
 # Estimate and push FreshBooks time entries
@@ -57,8 +57,8 @@ a question that depends on text written earlier in the same turn:
 
 ## The approval rule
 
-`push.sh` creates FreshBooks entries and updates existing ones. Run it only
-under all of these conditions:
+`push.sh` creates FreshBooks entries, updates existing ones and deletes
+surplus ones. Run it only under all of these conditions:
 
 1. The review table from `plan.sh` was the final message of an earlier turn in
    this run, with only the line that tells Mike how to go on after it.
@@ -239,63 +239,102 @@ bash "${CLAUDE_PLUGIN_ROOT}/bin/plan.sh" --lines '<lines file>' --format table
 If the `warnings` list in the lines file is not empty, mention each warning
 in one sentence above the table.
 
+The plan holds one entry per issue or PR, repo, day and rate. On one repo
+and day, it combines the issue line of an issue and each PR line that closes
+that issue, when they share a rate. A PR that closes no issue keeps an entry
+of its own, and so does a branch line. The plan sums the active time of
+the lines it combines and rounds it up once, to the rounding step of the
+config. The note of the entry is the label of the line with the most active
+time. `plan.sh` refuses a lines file estimated with another
+`human_minutes_per_ai_hour` or `rounding_step_hours` than the config holds.
+Put its error in the question that asks how to go on, with the options
+"Estimate again" and "Stop". On "Estimate again", run both commands above
+again.
+
 The plan table has one section per repo with the entries to create, in order
-of first work, with a total per repo. Each line shows:
+of first work, with a total per repo. Each row is one entry, and shows:
 
 - Its Note: the label alone. No note holds an internal key.
+- Its Hours: the combined hours of the entry.
 - Its Rate: "hourly", or "flat-rate (saved mark)" when Mike marked its PR,
   issue or branch day as flat-rate in this run or an earlier one. Every
-  entry is billable. A flat-rate line goes under the repo's flat-rate service,
-  so its price comes from that service's rate.
-- Its Source: "git (fallback)" for a line that comes from git commit times.
-- Its Service id, or "none" for a flat-rate line in a repo that has no
+  entry is billable. A flat-rate entry goes under the repo's flat-rate
+  service, so its price comes from that service's rate.
+- Its Source: "git (fallback)" for an entry whose lines hold git time only.
+- Its Service id, or "none" for a flat-rate entry in a repo that has no
   flat-rate service.
 
-A section "Existing entries to update" follows when FreshBooks holds entries
+A section "Existing entries to update" follows when FreshBooks holds an entry
 of this plugin whose billable flag, service, note or duration differs from
-what the plan would create now. The plan knows these entries from the ledger beside the
-config, from an older `[wbi:…]` tag in the note, or from a note equal to the
-line's label on the same day and project. A note changes only when it still
-carries an older tag: the Note cell then shows the old note, an arrow and the
-new label. That drops the tag, and relabels a former "General development"
-entry with the PR or issue its time now belongs to. When no line holds work in
-that repo on that day, a former "General development" entry takes the note of
-the longest tagged PR or issue entry of the same repo, project and day,
-without its tag. Its Match cell then reads "relabelled from same-day entry"
-and that entry's id. Tell Mike in one sentence that this note is a guess from
-FreshBooks, and that its rate is the rate of its day. A former "General
-development" entry that no line matches also takes the service of its day:
-flat-rate when Mike marked that day in step 7, hourly otherwise. Its billable
-flag and note stay as they are. Each row also shows the
-entry id, how the plan matched it ("ledger" or "older tag"), its client and
-project, and, for the billable flag and the service,
-the old and new value or "unchanged". When the duration of an entry matched by
-the ledger or a tag differs from the hours its line bills now, the Hours cell
-shows the old hours, an arrow and the new hours, and a "Duration changes" line
-per rate sums the hours before and after. Tell Mike in one sentence how many
-hours the update removes or adds per rate. An entry matched by note only, and
-an entry that is neither in the ledger nor tagged, keeps its duration. A
-"Duration kept" list names each entry of this plugin whose duration stays as
-FreshBooks holds it: a former general entry or a recorded PR or issue entry
-that no line bills, each entry of a line that has several entries, and the
-entries of a day whose former general entry is split over several entries.
-Tell Mike that these entries keep the hours they had.
-An update never changes the date, and never deletes an entry. It sends every
-other field back as FreshBooks holds it.
+what the plan would create now. The plan finds these entries in the ledger
+beside the config, by an older `[wbi:…]` tag in the note, or by a note equal
+to the label of a line on the same day and project. A note changes only when
+it still carries an older tag: the Note cell then shows the old note, an arrow
+and the new label. That drops the tag, and relabels a former "General
+development" entry with the PR or issue its time now belongs to. When no line
+holds work in that repo on that day, a former "General development" entry
+takes the note of the longest tagged PR or issue entry of the same repo,
+project and day, without its tag. Its Match cell then reads "relabelled from
+same-day entry" and that entry's id. Tell Mike in one sentence that this note
+is a guess from FreshBooks, and that its rate is the rate of its day. A former
+"General development" entry that no line matches also takes the service of
+its day: flat-rate when Mike marked that day in step 7, hourly otherwise. Its
+billable flag and note stay as they are. Each row also shows the entry id,
+how the plan matched it ("ledger" or "older tag"), its client and project,
+and, for the billable flag and the service, the old and new value or
+"unchanged". When the duration of an entry matched by the ledger or a tag
+differs from the hours of its entry now, the Hours cell shows the old hours,
+an arrow and the new hours, and a "Duration changes" line per rate sums the
+hours before and after. Tell Mike in one sentence how many hours the update
+removes or adds per rate. An entry matched by note only, and an entry that is
+neither in the ledger nor tagged, keeps its duration. An update never changes
+the date. It sends every other field back as FreshBooks holds it.
 
-A "To create" line gives the number of new entries, their hours, and how those
-hours split into hourly and flat-rate hours. A "To update" line gives the
-number of existing entries to change, and how many note, billable, service
-and duration changes they hold. A list shows the entries that FreshBooks already holds
-unchanged, which the push skips. A line "billed in former general entry"
-names a share of a former general entry that another line's entry already
-bills. A line "may be billed in entry …, which the ledger does not record; not
-created" names a share the plan did not create because an unrecorded entry
-may bill it. Mention it to Mike in one sentence. An entry "matched by note
-only" is skipped, and its rate stays as FreshBooks holds it. The last line is the approval
-code. When the plan cannot go ahead, the table instead ends with one "Cannot
-create" or "Cannot update" line per problem, and "No approval code until every
-"Cannot" line above is fixed."
+A section "Existing entries to delete" follows when FreshBooks holds more
+than one entry for one entry of the plan, found by the ledger or an older
+tag. One of them stays and takes the whole time: the entry of the line that
+gives the note, then the entry of another of its lines, then a former
+"General development" entry, then the lowest id. Each other one is a surplus
+entry, listed in this section. Its row shows its date, its note and hours as
+FreshBooks holds them, its entry id, its Match ("ledger" or "older tag"), the
+entry its time moves into, and its Service. The Service cell reads
+"unchanged", or shows its service, an arrow and the service of the entry its
+time moves into. The plan never deletes an entry matched by note only, an
+entry that neither the ledger nor a tag records, or an entry that no line
+bills. A surplus entry on an invoice blocks the plan.
+
+When the table has this section, tell Mike above the table, in one sentence,
+how many entries the push deletes, from the "To delete" line. In the same
+sentence, say that the time of each one moves into the entry named beside it
+in the "Time moves into" column, and that this skill cannot bring a deleted
+entry back.
+
+Below the sections, these lines sum the plan:
+
+- "To create" gives the number of new entries, their hours, and how those
+  hours split into hourly and flat-rate hours.
+- "To update" gives the number of existing entries to change, and how many
+  note, billable, service and duration changes they hold.
+- "To delete" gives the number of surplus entries and their hours, and says
+  that the time of each one moves into another entry of its day.
+- "The lines bill" gives the hours and the number of entries per rate, for
+  every entry of the plan, new or already in FreshBooks.
+- "Duration kept as FreshBooks holds it" names each entry of this plugin that
+  no line bills: a former general entry, a tagged entry or a recorded PR or
+  issue entry in the repos and range of the lines. Tell Mike that these
+  entries keep the hours they had.
+- A list shows the entries that FreshBooks already holds unchanged, which the
+  push skips. An entry "matched by note only" is skipped, and its rate stays
+  as FreshBooks holds it. A line "may be billed in entry …, which the ledger
+  does not record; not created" names an entry the plan did not create,
+  because an unrecorded entry may bill it. Mention it to Mike in one sentence.
+
+The last line is the approval code. A plan whose only change is a deletion
+also has one. When the plan cannot go ahead, the table instead ends with one
+"Cannot create", "Cannot update" or "Cannot delete" line per problem, and "No
+approval code until every "Cannot" line above is fixed." A "Cannot delete"
+line names a surplus entry that is on an invoice, or that FreshBooks lists
+with no billed field. No step of this skill fixes it.
 
 If the table says "Nothing to create or update.", tell Mike that FreshBooks
 already holds every line as planned, and stop.
@@ -339,25 +378,31 @@ changes this skill can make, end with the same line as the table, and ask
 nothing. Otherwise ask the question below.
 
 When the table ends with an approval code, ask: "Apply these changes in
-FreshBooks?" Use the numbers from the "To create" and "To update" lines, and
-the approval code, in the question. The options are:
+FreshBooks?" Use the numbers from the "To create", "To update" and "To delete"
+lines, and the approval code, in the question. When the table has a "To
+delete" line, the question also names the number of entries to delete, and
+says that their time moves into the entries named beside them. Ask it the
+same way when deletions are the only change. The options are:
 
-- "Apply these changes": the description says it creates and updates exactly
-  the entries in the review table of the earlier message, under approval code
-  `<code>`.
+- "Apply these changes": the description says it creates, updates and
+  deletes exactly the entries in the review table of the earlier message,
+  under approval code `<code>`. When the table has a "To delete" line, the
+  description names the number of entries it deletes, and says that this
+  skill cannot bring a deleted entry back.
 - "Change flat-rate marks": go to step 7.
 - "Change the selection": go back to step 3 with the same range.
-- "Stop": create and update nothing.
+- "Stop": change nothing in FreshBooks.
 
 When the table has no approval code, ask: "How do you want to fix the
-"Cannot" lines?" Name the repos of the "Cannot" lines in the question. The
-options are:
+"Cannot" lines?" Name the repos of the "Cannot" lines in the question. When
+a "Cannot delete" line is among them, say in the question that no step of
+this skill fixes it. The options are:
 
 - "Map a flat-rate service": offer it only when a "Cannot create" or "Cannot
   update" line says that a repo has no flat-rate service. Go to step 8.
 - "Change flat-rate marks": go to step 7.
 - "Change the selection": go back to step 3 with the same range.
-- "Stop": create and update nothing.
+- "Stop": change nothing in FreshBooks.
 
 Every pick but "Apply these changes" voids the current code.
 
@@ -367,12 +412,15 @@ Only on "Apply these changes", run:
 bash "${CLAUDE_PLUGIN_ROOT}/bin/push.sh" --lines '<lines file>' --approve '<code from the table>'
 ```
 
-`push.sh` builds the plan again, and creates and updates nothing when the code
-does not match. If it exits with "the approval code does not match", FreshBooks, the
-lines or a flat-rate mark changed since the table. Do not pass any other code.
-Run `plan.sh` again, and show the new table as step 5 says, with one sentence
-above it that says the code no longer matched. Ask again in this step, in a
-later turn. When `push.sh` prints its report, go to step 9.
+`push.sh` builds the plan again, and creates, updates and deletes nothing when
+the code does not match. If it exits with "the approval code does not match",
+FreshBooks, the lines or a flat-rate mark changed since the table. Do not pass
+any other code. Run `plan.sh` again, and show the new table as step 5 says,
+with one sentence above it that says the code no longer matched. Ask again in
+this step, in a later turn. When `push.sh` exits with another error that says
+"nothing was created, updated or deleted", it changed nothing. Put that error
+in the question that asks how to go on. When `push.sh` prints its report, go
+to step 9.
 
 ## Step 7: Change flat-rate marks
 
@@ -471,16 +519,20 @@ turn.
 
 ## Step 9: Report the result
 
-`push.sh` prints JSON with `created`, `updated`, `skipped`, `failed` and
-`not_attempted`. It prints the same JSON when it stops at an error. It creates
-the new entries first, then updates the existing ones.
+`push.sh` prints JSON with `created`, `updated`, `deleted`, `skipped`,
+`failed`, `not_attempted` and `deletions_not_attempted`. It prints the same
+JSON when it stops at an error. It creates the new entries first, then
+updates the existing ones, then deletes the surplus ones. When a create or an
+update fails, it deletes nothing.
 
-Lead with the outcome in one sentence: how many entries were created and
-updated, and whether the push finished. Then:
+Lead with the outcome in one sentence: how many entries were created, updated
+and deleted, and whether the push finished. Then:
 
 - Name the skipped lines when there are any.
-- When `failed` is set, name its key and error. Its `action` is `create` or
-  `update`.
+- Name each entry in `deleted` by its `id` and `key`, and the entry its time
+  moved into, from `into`. The ledger no longer records a deleted entry.
+- When `failed` is set, name its key and error. Its `action` is `create`,
+  `update`, `delete` or `ledger`.
 - For `create`, its `created` field says whether that entry exists:
   - `no`: FreshBooks refused it, and a rerun of this skill tries it again.
   - `unknown`: Mike checks FreshBooks for that entry before a rerun.
@@ -491,6 +543,28 @@ updated, and whether the push finished. Then:
   - `no`: FreshBooks refused the change, and a rerun tries it again.
   - `unknown`: the entry may have changed. A rerun lists it under "Existing
     entries to update" again only if it still differs.
+- For `delete`, its `deleted` field says whether entry `id` still exists.
+  Its `into` names the entry that bills the time now:
+  - `yes`: the entry is deleted, and is in `deleted` too. The ledger could
+    not drop it. Mike removes `id` from `key` in `ledger.json` beside the
+    config before a rerun, or the next plan blocks on it.
+  - `gone`: FreshBooks answered 404, so the entry no longer exists. The
+    ledger drops it, and a rerun plans again without it. When the error says
+    the ledger could not drop it, Mike removes `id` from `key` in
+    `ledger.json` before a rerun.
+  - `no`: FreshBooks refused the deletion, so the entry still exists. Its
+    time is billed twice, in it and in entry `into`. Mike finds out from the
+    error why FreshBooks refused it. A rerun of this skill tries the deletion
+    again.
+  - `unknown`: the entry may or may not still exist. Mike looks up entry `id`
+    in FreshBooks. If it still exists, a rerun deletes it. If it is gone, he
+    removes `id` from `key` in `ledger.json` before a rerun, or the next plan
+    blocks on it.
+- For `ledger`, every change is in FreshBooks, but the ledger could not move
+  a former general entry to the key of the entry it now bills. A rerun of
+  `plan.sh` records it.
 - List the `not_attempted` keys, and say that a rerun of this skill picks them
   up, because the plan skips every entry that FreshBooks already holds as
   planned.
+- List each entry in `deletions_not_attempted` by its `id` and `key`, and say
+  that it still exists. A rerun of this skill plans its deletion again.
