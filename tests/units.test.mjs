@@ -403,6 +403,53 @@ describe('attribution of session time that matches no PR', () => {
     assert.deepEqual(lines.map((l) => [l[2], l[3]]), [[2, 600]]);
   });
 
+  it('counts a commit with no login on a PR of the authors as theirs, and bills its minutes once', () => {
+    const two = prOn(2, 'b2', [commit('2026-10-14 10:20:00', null)]);
+    const { lines } = run([owned('2026-10-14'), work('2026-10-14')], [prOn(1, 'b1'), two], [two]);
+    assert.deepEqual(lines.map((l) => [l[2], l[3], l[4]]), [[1, 600, null], [2, 600, 'primary']]);
+  });
+
+  it('ignores a commit with no login on a PR that only the commit lookup found', () => {
+    const { lines } = run([owned('2026-10-14'), work('2026-10-14')], [prOn(1, 'b1')], [prOn(2, 'b2', [commit('2026-10-14 10:20:00', null)])]);
+    assert.deepEqual(lines.map((l) => [l[2], l[3]]), [[1, 1200]]);
+  });
+
+  it('keeps git-fallback time for the commits of a PR that the matched work does not explain', () => {
+    const two = prOn(2, 'b2', [commit('2026-10-14 10:20:00'), commit('2026-10-14 14:00:00'), commit('2026-10-16 12:00:00')]);
+    const result = estimate({
+      agents: [work('2026-10-14')], prs: [two], config: c, range, lookupRefs: () => new Map(), resolveRepo: () => 'acme/one', lookupCommits: () => [two],
+    });
+    assert.deepEqual(result.repos[0].lines.map((l) => [l.date, l.pr, l.active_seconds, l.key]), [
+      ['2026-10-14', 2, 1500, 'acme/one#2:2026-10-14'],
+      ['2026-10-16', 2, 900, 'acme/one#2:2026-10-16'],
+    ]);
+  });
+
+  it('gives no git time to a commit up to one idle gap after a run of unmatched work, whoever made it, and starts the next one after the run', () => {
+    const others = (local) => {
+      const three = prOn(3, 'b3', [commit(local, 'someone')]);
+      return run([owned('2026-10-14'), work('2026-10-14')], [prOn(1, 'b1'), three], [three]).lines.map((l) => [l[2], l[3]]);
+    };
+    assert.deepEqual(others('2026-10-14 10:25:00'), [[1, 1200]]);
+    assert.deepEqual(others('2026-10-14 10:25:01'), [[1, 600], [3, 1500]]);
+  });
+
+  it('keeps a PR that takes session time through its branch free of git-fallback time on every day', () => {
+    const one = prOn(1, 'b1', [commit('2026-10-16 12:00:00')]);
+    const { lines } = run([owned('2026-10-14')], [one], []);
+    assert.deepEqual(lines.map((l) => [l[0], l[2], l[3]]), [['2026-10-14', 1, 600]]);
+  });
+
+  it('keeps a PR that takes session time through a reference in a prompt free of git-fallback time on every day', () => {
+    const five = { ...prOn(5, 'b5', [commit('2026-10-16 12:00:00')]), type: 'pr', updatedAt: ms('2026-10-14 12:00:00') };
+    const named = { ...work('2026-10-14'), prompts: ['finish #5'] };
+    const result = estimate({
+      agents: [named], prs: [five], config: c, range, resolveRepo: () => 'acme/one', lookupCommits: () => [],
+      lookupRefs: () => new Map([['acme/one#5', five]]),
+    });
+    assert.deepEqual(result.repos[0].lines.map((l) => [l.date, l.pr, l.active_seconds, l.source]), [['2026-10-14', 5, 600, 'session']]);
+  });
+
   it('warns when the lookup read only part of the commits of a PR', () => {
     const big = { ...prOn(2, 'b2', [commit('2026-10-14 10:05:00')]), commitCount: 150 };
     const result = estimate({

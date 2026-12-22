@@ -268,17 +268,22 @@ bin/push.sh --lines lines.json --approve <code>
    issue that a PR in the same repo closes goes to that PR.
 4. Time that is still unmatched goes to the PR that holds a commit by one of
    the `authors`, made during that run of work or within one idle gap after
-   it. `estimate.sh` searches GitHub for the PRs of that repo updated in the
-   range, with their commit authors, and warns when it read only the first
-   100 commits of a PR. When several PRs hold such commits, the time splits by
-   their number of commits.
+   it. A commit whose GitHub login is unknown counts as an author's commit
+   when one of the `authors` opened its PR. `estimate.sh` searches GitHub for
+   the PRs of that repo updated in the range, with their commit authors, and
+   warns when it read only the first 100 commits of a PR. When several PRs
+   hold such commits, the time splits by their number of commits.
 5. Failing that, it goes to the PR with the most time in that repo on that
    day, then to the PR of the nearest day in the range.
 6. Only a repo with no PR in the range keeps its own line per day, labelled
    with its branches, such as "Work on branch main".
-7. A billable PR with no session time from steps 2 to 4 gets git-sourced
-   lines from its commit times: the same gap rule, plus one idle gap of
-   lead-in before each burst.
+7. A billable PR with no session time from steps 2 and 3 gets git-sourced
+   time from its commit times: the same gap rule, plus one idle gap of
+   lead-in before each burst. A commit made during a run of unmatched work in
+   that repo, or within one idle gap after it, gets no git time, whoever made
+   it, because that run already bills the work. So git time never overlaps
+   such a run. On a day where a PR has both session and git time, the two
+   add up on one line, marked as session time.
 
 Each line carries an internal key: `owner/repo#<PR or issue>:<date>`, or
 `owner/repo:<date>` for a branch line. The repo in a key is always lower case,
