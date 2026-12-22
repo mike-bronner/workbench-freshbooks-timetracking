@@ -346,7 +346,10 @@ Below the sections, these lines sum the plan:
 - "Duration kept as FreshBooks holds it" names each entry of this plugin that
   no line bills: a former general entry, a tagged entry or a recorded PR or
   issue entry in the repos and range of the lines. Tell Mike that these
-  entries keep the hours they had.
+  entries keep the hours they had. An entry marked "on an invoice" also keeps
+  its note and service: the plan neither relabels it nor moves it to the
+  service of its day. Tell Mike in one sentence which entries the plan leaves
+  alone for that reason.
 - A list shows the entries that FreshBooks already holds unchanged, which the
   push skips. A line "matched by note only" is skipped under its own label,
   and the rate of its entry stays as FreshBooks holds it. A line "may be billed in entry …, which the ledger
@@ -440,7 +443,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/bin/push.sh" --lines '<lines file>' --approve '<code
 
 `push.sh` builds the plan again, and creates, updates and deletes nothing when
 the code does not match. If it exits with "the approval code does not match",
-FreshBooks, the lines or a flat-rate mark changed since the table. Do not pass
+FreshBooks, the lines or a flat-rate mark changed since the table. A surplus
+entry that moved to another project, client or start, changed its billable
+flag or went onto an invoice also voids the code. Do not pass
 any other code. Run `plan.sh` again, and show the new table as step 5 says,
 with one sentence above it that says the code no longer matched. Ask again in
 this step, in a later turn. When `push.sh` exits with another error that says

@@ -196,14 +196,18 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
 - An entry that more than one entry of the plan matches blocks the plan with
   a "Cannot" line.
 - The approval code covers each deletion: the entry id, its key, its
-  survivor, and its date, note, hours and service.
+  survivor, the date of its line, its note, hours and service, and the entry
+  as FreshBooks lists it, with its start, client, project, billable flag and
+  `billed` field. A change to any of them between the table and the push
+  voids the code.
 - Before any FreshBooks call, `push.sh` refuses the whole plan when a
   deletion:
   - has no valid entry id or key;
   - was not matched by the ledger or a tag;
   - is not listed as unbilled;
   - names a survivor that the plan does not keep, as an update or as an
-    unchanged entry;
+    unchanged entry, or that the plan matched only by note;
+  - names a survivor that the plan matched for another repo or another day;
   - is also created, updated, kept as the entry of a line, or deleted twice.
 
 ### Entries on an invoice
@@ -221,6 +225,11 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
 - An entry that steps 1 to 3 found, surviving or surplus, that FreshBooks
   lists with no boolean `billed` field blocks the plan. The "Cannot" line
   names the entry, the repo and the date.
+- An entry that no line matches and that FreshBooks lists as billed keeps its
+  note, its tag and its service. The plan neither relabels it nor moves it to
+  the service of its day, and the "Duration kept" list names it as on an
+  invoice. When the plan would change such an entry and FreshBooks lists it
+  with no boolean `billed` field, the plan blocks.
 
 ### Updates and kept durations
 
@@ -244,6 +253,8 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
     without its tag. On equal durations the lowest id gives the note.
   - A PR or issue entry that the ledger records in the range and repos of
     the lines.
+  - An entry of the two kinds above that FreshBooks lists as billed. It
+    keeps its note and service, as "Entries on an invoice" describes.
 - An update never touches the date, and never an entry that is neither in the
   ledger nor tagged.
 

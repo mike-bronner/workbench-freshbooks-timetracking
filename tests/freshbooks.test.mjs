@@ -1387,6 +1387,34 @@ describe('freshbooks', () => {
       assert.deepEqual(result.blocked.map((b) => b.reason), ['entry 808 still carries the internal key acme/widgets:2026-10-07, but this estimate holds no work in that repo on that day to relabel it with']);
     });
 
+    for (const [what, source] of [['no entry can lend a note', false], ['a same-day entry could lend its note', true]]) {
+      it(`leaves an invoiced general tag that no line matches alone when ${what}, and lists it as left alone`, async () => {
+        server.state.entries.push(held(808, at('2026-10-07 09:00:00'), 'General development [wbi:acme/widgets:2026-10-07]', { service_id: FLAT, billed: true }));
+        if (source) server.state.entries.push(held(830, at('2026-10-07 11:00:00'), 'PR #50: Fix ✨ [wbi:acme/widgets#50:2026-10-07]'));
+        const before = structuredClone(server.state.entries.find((e) => e.id === 808));
+        const result = await plan(lines);
+        assert.deepEqual(result.blocked, []);
+        assert.ok(result.update.every((u) => u.id !== 808));
+        assert.deepEqual(result.kept.filter((k) => k.id === 808), [{ key: 'acme/widgets:2026-10-07', id: 808, hours: 0.25, reason: 'invoiced' }]);
+        assert.match(await cli('plan', '--lines', linesFile(lines), '--format', 'table'), /- entry 808 `acme\/widgets:2026-10-07` \(0\.25 h, on an invoice, so the plan leaves its note and service as they are\)/);
+        await push(lines, result.approval);
+        assert.ok(server.puts().every((p) => !p.path.endsWith('/808')));
+        assert.deepEqual(server.state.entries.find((e) => e.id === 808), before);
+      });
+    }
+
+    it('leaves an invoiced tagged PR entry that no line matches alone, and blocks one with no boolean billed field', async () => {
+      server.state.entries.push(held(830, at('2026-10-07 11:00:00'), 'PR #50: Fix ✨ [wbi:acme/widgets#50:2026-10-07]', { billed: true }));
+      const result = await plan(lines);
+      assert.deepEqual(result.blocked, []);
+      assert.ok(result.update.every((u) => u.id !== 830));
+      assert.deepEqual(result.kept.filter((k) => k.id === 830), [{ key: 'acme/widgets#50:2026-10-07', id: 830, hours: 0.25, reason: 'invoiced' }]);
+      delete server.state.entries.find((e) => e.id === 830).billed;
+      const unknown = await plan(lines);
+      assert.equal(unknown.approval, null);
+      assert.deepEqual(unknown.blocked.map((b) => b.reason), ['the FreshBooks list returned no boolean billed field for entry 830, which carries or is recorded for acme/widgets#50:2026-10-07, so the plan cannot tell whether it is on an invoice and cannot change it']);
+    });
+
     it('relabels a general tag that no line can relabel from a tagged PR entry of the same repo and day, and keeps everything else', async () => {
       updateConfig(configPath, (raw) => {
         raw.freshbooks.flat_rate_days = { 'acme/widgets': ['2026-10-04', '2026-10-07'] };
@@ -1616,6 +1644,23 @@ describe('freshbooks', () => {
       assert.deepEqual([entry(870).service_id, entry(870).billable, entry(870).note], [9, false, 'PR #45: LXXVAR import']);
       const again = await plan(lines);
       assert.deepEqual([again.create, again.update, again.blocked], [[], [], []]);
+    });
+
+    it('leaves a marked former general entry on an invoice on its service, lists it as left alone, and blocks one with no boolean billed field', async () => {
+      entry(870).billed = true;
+      const before = structuredClone(entry(870));
+      await flatRate('--mark', DAY);
+      const result = await plan(lines);
+      assert.deepEqual([result.create, result.update, result.blocked], [[], [], []]);
+      assert.deepEqual(result.kept.filter((k) => k.id === 870), [{ key: DAY, id: 870, hours: 1.5, reason: 'invoiced' }]);
+      assert.ok(result.skip.every((s) => s.existing_id !== 870));
+      assert.match(await cli('plan', '--lines', linesFile(lines), '--format', 'table'), /- entry 870 `acme\/widgets:2026-10-23` \(1\.50 h, on an invoice, so the plan leaves its note and service as they are\)/);
+      await push(lines, result.approval);
+      assert.deepEqual([server.puts().length, entry(870)], [0, before]);
+      delete entry(870).billed;
+      const unknown = await plan(lines);
+      assert.equal(unknown.approval, null);
+      assert.deepEqual(unknown.blocked.map((b) => b.reason), [`the FreshBooks list returned no boolean billed field for entry 870, which carries or is recorded for ${DAY}, so the plan cannot tell whether it is on an invoice and cannot change it`]);
     });
 
     it('blocks a marked former general entry while its repo has no flat-rate service', async () => {
@@ -2080,6 +2125,37 @@ describe('freshbooks', () => {
       const [d] = (await plan(lines)).delete;
       assert.notEqual(approvalCode(77, [], [], [d]), approvalCode(77, [], []));
       assert.notEqual(approvalCode(77, [], [], [d]), approvalCode(77, [], [], [{ ...d, into: 970 }]));
+      for (const changed of [{ id: 974 }, { key: 'acme/widgets#71:2026-10-23' }, { date: '2026-10-24' }, { entry: { project_id: 41 } }]) {
+        assert.notEqual(approvalCode(77, [], [], [d]), approvalCode(77, [], [], [{ ...d, ...changed }]));
+      }
+
+      const path = linesFile(lines);
+      await cli('flat-rate', '--lines', path, '--mark', 'acme/widgets#70');
+      const marked = JSON.parse(await cli('plan', '--lines', path));
+      assert.deepEqual(marked.delete.map((m) => [m.id, m.rate, m.service]), [[972, 'flat-rate', { from: 9, to: FLAT }]]);
+      assert.notEqual(marked.approval, approval);
+      await cli('flat-rate', '--lines', path, '--clear', 'acme/widgets#70');
+      assert.equal((await plan(lines)).approval, approval);
+    });
+
+    it('lets a former general entry join its combination when the primary line is not the largest, and keys it under the largest line', async () => {
+      const issue = work({ kind: 'issue', number: 858, active: 2700 });
+      const pull = work({ number: 885, issue: 858, active: 900, former: 'primary' });
+      writeLedger({ 'acme/widgets:2026-10-19': [1150] });
+      server.state.entries.push(held(1150, at('2026-10-19 15:00:00'), 'PR #885: Search'));
+      const result = await plan([issue, pull]);
+      assert.deepEqual([result.create, result.delete], [[], []]);
+      assert.deepEqual(result.update.map((u) => [u.id, u.key, u.to]), [[1150, 'acme/widgets:2026-10-19', { duration: 1800 }]]);
+      assert.deepEqual(result.rekey, [{ id: 1150, from: 'acme/widgets:2026-10-19', to: issue.key }]);
+      await push([issue, pull], result.approval);
+      assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries, { [issue.key]: [1150] });
+
+      server.state.entries.length = 0;
+      writeLedger({ 'acme/widgets:2026-10-19': [1150], [issue.key]: [1151] });
+      server.state.entries.push(held(1150, at('2026-10-19 15:00:00'), 'PR #885: Search'), held(1151, issue.first_work, 'Issue #858: Search', { duration: 1800 }));
+      const own = await plan([issue, pull]);
+      assert.deepEqual([own.create, own.update, own.rekey], [[], [], []]);
+      assert.deepEqual(own.delete.map((d) => [d.id, d.key, d.into]), [[1150, 'acme/widgets:2026-10-19', 1151]]);
     });
 
     it('keeps lines of one issue apart when their rates differ, and follows a changed mark on the next plan of the same lines', async () => {
@@ -2358,7 +2434,7 @@ describe('freshbooks', () => {
         assert.deepEqual([Boolean(entryOf(972)), Boolean(entryOf(973))], [false, true]);
       });
 
-      it('refuses before any call a deletion with no valid id, no ledger or tag match, no unbilled flag, no survivor, or that is also created, updated or kept', async () => {
+      it('refuses before any call a deletion with no valid id, no ledger or tag match, no unbilled flag, no survivor, a survivor of another repo or day, or that is also created, updated or kept', async () => {
         const calls = [];
         const client = { request: async (method, path) => { calls.push([method, path]); return { status: 204, empty: true }; } };
         const K = (n) => `acme/widgets#${n}:2026-10-23`;
@@ -2387,6 +2463,12 @@ describe('freshbooks', () => {
           [{ delete: [{ ...d, into: 2 }] }, /which is no entry of this plan that keeps its time/],
           [{ delete: [{ ...d, into: 4 }] }, /which is no entry of this plan that keeps its time/],
           [{ delete: [{ ...d, into: 3 }, { ...d, key: K(3), id: 3, into: 1 }] }, /which is no entry of this plan that keeps its time/],
+          [{ matched: base.matched.map((m) => (m.id === 1 ? { ...m, via: 'note' } : m)) }, /which is no entry of this plan that keeps its time/],
+          [{ skip: [{ ...base.skip[0], via: 'note' }, base.skip[1]] }, /which is no entry of this plan that keeps its time/],
+          [{ skip: [{ ...base.skip[0], reason: 'unrecorded entry' }, base.skip[1]] }, /which is no entry of this plan that keeps its time/],
+          [{ matched: base.matched.map((m) => (m.id === 1 ? { ...m, key: 'acme/widgets#1:2026-10-24' } : m)) }, /names entry 1, which belongs to another repo or day/],
+          [{ matched: base.matched.map((m) => (m.id === 1 ? { ...m, key: 'acme/gadgets#1:2026-10-23' } : m)) }, /names entry 1, which belongs to another repo or day/],
+          [{ matched: [...base.matched, { key: 'acme/widgets#1:2026-10-24', id: 1, via: 'ledger' }] }, /names entry 1, which belongs to another repo or day/],
           [{ create: [{ key: K(5), keys: [K(5), K(2)], time_entry: { note: 'PR #5: Search' } }] }, /is also created, updated, kept as the entry of a line or deleted twice/],
           [{ update: [update] }, /is also created, updated, kept as the entry of a line or deleted twice/],
           [{ skip: [...base.skip, { key: K(2), label: 'PR #2: Search', rate: 'hourly', existing_id: 2 }] }, /is also created, updated, kept as the entry of a line or deleted twice/],
@@ -2404,6 +2486,69 @@ describe('freshbooks', () => {
         const report = await attempt({});
         assert.deepEqual(report.deleted, [{ key: K(2), id: 2, into: 1 }]);
         assert.deepEqual(calls, [['DELETE', '/timetracking/business/77/time_entries/2']]);
+        const general = await attempt({ matched: base.matched.map((m) => (m.id === 1 ? { ...m, key: 'acme/widgets:2026-10-23' } : m)) });
+        assert.deepEqual(general.deleted, [{ key: K(2), id: 2, into: 1 }]);
+      });
+
+      it('voids the approval code when the project, client, billable flag, start or billed field of a surplus entry changes, and sends no call that writes', async () => {
+        const lines = surplusDay();
+        const result = await plan(lines);
+        const writes = () => server.state.log.filter((r) => r.method !== 'GET' && r.path.includes('time_entries'));
+        for (const [field, value] of [['project_id', 41], ['client_id', 6], ['billable', false], ['started_at', at('2026-10-23 17:00:00')], ['billed', true]]) {
+          const before = entryOf(972)[field];
+          entryOf(972)[field] = value;
+          if (field !== 'billed') assert.deepEqual({ ...(await plan(lines)), approval: null }, { ...result, approval: null });
+          await assert.rejects(push(lines, result.approval), /the approval code does not match the current plan; nothing was created, updated or deleted/);
+          assert.deepEqual(writes(), []);
+          entryOf(972)[field] = before;
+        }
+        const report = await push(lines, result.approval);
+        assert.deepEqual(report.deleted.map((d) => d.id), [972, 973]);
+      });
+
+      it('reports a 404 the ledger cannot record as gone, names the ledger edit, and the next plan blocks on it', async () => {
+        const lines = surplusDay();
+        const { approval } = await plan(lines);
+        const file = linesFile(lines);
+        server.state.failures.push({ method: 'DELETE', path: 'time_entries/972', status: 404, apply: true });
+        chmodSync(box.root, 0o555);
+        try {
+          await assert.rejects(cli('push', '--lines', file, '--approve', approval), (error) => {
+            assert.deepEqual(error.report.deleted, []);
+            assert.equal(error.report.failed.deleted, 'gone');
+            assert.match(error.report.failed.error, /^FreshBooks answered HTTP 404, so entry 972 is gone, but the ledger could not drop it: .*\. Remove 972 from acme\/widgets:2026-10-23 in ledger\.json beside the config before a rerun, or the next plan blocks on it$/);
+            assert.deepEqual(error.report.deletions_not_attempted, [{ key: former('2026-10-23'), id: 973 }]);
+            return true;
+          });
+        } finally {
+          chmodSync(box.root, 0o755);
+        }
+        assert.deepEqual([Boolean(entryOf(972)), Boolean(entryOf(973))], [false, true]);
+        assert.deepEqual(ledger()[former('2026-10-23')], [972, 973]);
+        const next = await plan(lines);
+        assert.equal(next.approval, null);
+        assert.match(next.blocked.map((b) => b.reason).join('\n'), /the ledger records entry 972 for acme\/widgets:2026-10-23, but FreshBooks lists no such entry/);
+      });
+
+      it('keeps the former key in the ledger at a plan that holds only deletions or only creates, and moves it after the push', async () => {
+        const p30 = work({ number: 30, active: 5400, date: '2026-10-21', former: 'primary' });
+        writeLedger({ [former('2026-10-21')]: [2010, 2011] });
+        server.state.entries.push(held(2010, at('2026-10-21 15:00:00'), 'PR #30: Search', { duration: 1800 }), held(2011, at('2026-10-21 16:00:00'), 'PR #30: Search'));
+        const deletes = await plan([p30]);
+        assert.deepEqual([deletes.create, deletes.update, deletes.delete.map((d) => d.id)], [[], [], [2011]]);
+        assert.deepEqual(deletes.rekey, [{ id: 2010, from: former('2026-10-21'), to: p30.key }]);
+        assert.deepEqual(ledger(), { [former('2026-10-21')]: [2010, 2011] });
+        await push([p30], deletes.approval);
+        assert.deepEqual(ledger(), { [p30.key]: [2010] });
+
+        writeLedger({ [former('2026-10-21')]: [2010] });
+        const p50 = work({ number: 50, active: 900, date: '2026-10-22' });
+        const creates = await plan([p30, p50]);
+        assert.deepEqual([creates.create.map((e) => e.key), creates.update, creates.delete], [[p50.key], [], []]);
+        assert.deepEqual(creates.rekey, [{ id: 2010, from: former('2026-10-21'), to: p30.key }]);
+        assert.deepEqual(ledger(), { [former('2026-10-21')]: [2010] });
+        const report = await push([p30, p50], creates.approval);
+        assert.deepEqual(ledger(), { [p30.key]: [2010], [p50.key]: [report.created[0].id] });
       });
 
       it('leaves nothing to do after a full push for a former general pair, a surviving former general entry, an issue with its PR and a shared general day, also when another line grows largest', async () => {
