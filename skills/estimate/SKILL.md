@@ -301,10 +301,32 @@ entry its time moves into, and its Service. The Service cell reads
 "unchanged", or shows its service, an arrow and the service of the entry its
 time moves into. The plan never deletes an entry matched by note only, an
 entry that neither the ledger nor a tag records, or an entry that no line
-bills. A surplus entry on an invoice blocks the plan.
+bills.
 
-When the table has this section, tell Mike above the table, in one sentence,
-how many entries the push deletes, from the "To delete" line. In the same
+A line whose own key neither the ledger nor an older tag records, and whose
+label equals the note of an unrecorded entry on the same day and project, is
+left out of its entry, because that entry may already bill it. The list of
+skipped entries shows it as "matched by note only", under its own label. The
+other lines of its entry combine and round as usual. The plan never changes,
+deletes or records an entry matched by note only.
+
+A section "Settled entries on an invoice" follows when FreshBooks lists an
+entry that the ledger or an older tag matches to an entry of the plan as
+billed. That entry of the plan is settled: the push changes and deletes none
+of its FreshBooks entries, and creates nothing for it. Every line that shares
+the time of an invoiced former "General development" entry on its day is
+settled too. Each row shows the date, the repo, the note, the entry ids, the
+id of that former entry after "shares entry" when the row shares one, the
+hours FreshBooks holds and the hours the lines give now. A settled entry
+never blocks the plan.
+
+When the table has a settled section or a line "matched by note only", tell
+Mike above the table, in one sentence, how many entries are settled and how
+many lines are matched by note only, that the push leaves both as FreshBooks
+holds them, and that he bills any time worked after an invoice by hand.
+
+When the table has the section "Existing entries to delete", tell Mike above
+the table, in one sentence, how many entries the push deletes, from the "To delete" line. In the same
 sentence, say that the time of each one moves into the entry named beside it
 in the "Time moves into" column, and that this skill cannot bring a deleted
 entry back.
@@ -318,26 +340,30 @@ Below the sections, these lines sum the plan:
 - "To delete" gives the number of surplus entries and their hours, and says
   that the time of each one moves into another entry of its day.
 - "The lines bill" gives the hours and the number of entries per rate, for
-  every entry of the plan, new or already in FreshBooks.
+  every entry of the plan, new or already in FreshBooks. It leaves out the
+  settled entries and the lines matched by note only, and says how many of
+  each it leaves out.
 - "Duration kept as FreshBooks holds it" names each entry of this plugin that
   no line bills: a former general entry, a tagged entry or a recorded PR or
   issue entry in the repos and range of the lines. Tell Mike that these
   entries keep the hours they had.
 - A list shows the entries that FreshBooks already holds unchanged, which the
-  push skips. An entry "matched by note only" is skipped, and its rate stays
-  as FreshBooks holds it. A line "may be billed in entry …, which the ledger
+  push skips. A line "matched by note only" is skipped under its own label,
+  and the rate of its entry stays as FreshBooks holds it. A line "may be billed in entry …, which the ledger
   does not record; not created" names an entry the plan did not create,
   because an unrecorded entry may bill it. Mention it to Mike in one sentence.
 
 The last line is the approval code. A plan whose only change is a deletion
 also has one. When the plan cannot go ahead, the table instead ends with one
 "Cannot create", "Cannot update" or "Cannot delete" line per problem, and "No
-approval code until every "Cannot" line above is fixed." A "Cannot delete"
-line names a surplus entry that is on an invoice, or that FreshBooks lists
-with no billed field. No step of this skill fixes it.
+approval code until every "Cannot" line above is fixed." A "Cannot update"
+or "Cannot delete" line that says the list "returned no boolean billed field"
+names the entry, the repo and the date. No step of this skill fixes it.
 
 If the table says "Nothing to create or update.", tell Mike that FreshBooks
-already holds every line as planned, and stop.
+already holds every line as planned, and stop. When that table also has a
+settled section or a line "matched by note only", show the whole table
+first, with the sentence above it that this step asks for.
 
 Otherwise the review table message is the final message of this turn, under
 "Show first, ask later". Write it only after `plan.sh` has printed, in this

@@ -84,7 +84,7 @@ export async function fakeFreshbooks({ events = [], redirectUri = 'https://local
       return [200, { time_entries: items, meta: state.omitPages ? { page: meta.page, total: meta.total } : meta }];
     }],
     ['POST', /^\/timetracking\/business\/77\/time_entries$/, (url, body) => {
-      const entry = { ...body.time_entry, id: state.nextId++ };
+      const entry = { billed: false, ...body.time_entry, id: state.nextId++ };
       state.entries.push(entry);
       return [200, { time_entry: entry }];
     }],

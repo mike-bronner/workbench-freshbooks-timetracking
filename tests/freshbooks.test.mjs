@@ -662,7 +662,7 @@ describe('freshbooks', () => {
 
     it('blocks a flat-rate line that FreshBooks holds as hourly while its repo has no flat-rate service', async () => {
       await flatRate('--mark', 'acme/widgets#13');
-      server.state.entries.push({ id: 502, started_at: at('2026-10-15 11:00:00'), note: 'PR #13: Work [wbi:acme/widgets#13:2026-10-15]', billable: true, service_id: 9, duration: 900 });
+      server.state.entries.push({ id: 502, started_at: at('2026-10-15 11:00:00'), note: 'PR #13: Work [wbi:acme/widgets#13:2026-10-15]', billable: true, billed: false, service_id: 9, duration: 900 });
       const result = await plan(lines);
       assert.equal(result.approval, null);
       assert.deepEqual(result.blocked.map((b) => [b.action, b.repo]), [['update', 'acme/widgets']]);
@@ -765,7 +765,7 @@ describe('freshbooks', () => {
   describe('reconcile', () => {
     const FLAT = 11;
     const lines = [line({ date: '2026-10-14', pr: 12, hours: 0.75 }), line({ date: '2026-10-15' }), line({ date: '2026-10-16' }), line({ date: '2026-10-17' })];
-    const entry = (id, l, fields) => ({ id, is_logged: true, duration: Math.round(l.billable_hours * 3600), started_at: l.first_work, note: l.label, client_id: 5, project_id: 40, ...fields });
+    const entry = (id, l, fields) => ({ id, is_logged: true, duration: Math.round(l.billable_hours * 3600), started_at: l.first_work, note: l.label, billed: false, client_id: 5, project_id: 40, ...fields });
     const ledgerFile = () => join(box.root, 'ledger.json');
     const writeLedger = (entries) => writeFileSync(ledgerFile(), JSON.stringify({ business_id: 77, entries }));
     const seed = () => {
@@ -953,7 +953,7 @@ describe('freshbooks', () => {
       const settings = freshbooksSettings(normalizeConfig(JSON.parse(readFileSync(configPath, 'utf8'))));
       const client = createClient({ settings, keychain, base: server.url, sleep: async () => {} });
       const listed = snapshot(601);
-      const { id, ...body } = listed;
+      const { id, billed, ...body } = listed;
       const good = { key: lines[0].key, id, repo: 'acme/widgets', from: { billable: false }, to: { billable: true }, time_entry: { ...body, billable: true } };
       const attempt = (u) => {
         const crafted = { business_id: 77, blocked: [], create: [], update: [u], delete: [], skip: [], matched: [{ key: lines[0].key, id: 601 }] };
@@ -1900,27 +1900,39 @@ describe('freshbooks', () => {
       assert.match(incomplete.blocked.map((b) => b.reason).join('\n'), /did not return client_id for entry 961/);
     });
 
-    for (const [what, billed, reason] of [
-      ['on an invoice', true, 'entry 972 is on an invoice, so the plan cannot delete it and move its time into entry 971'],
-      ['missing its billed field', undefined, 'the FreshBooks list returned no boolean billed field for entry 972, so the plan cannot tell whether it is on an invoice and cannot delete it'],
-      ['carrying billed as a string', 'false', 'the FreshBooks list returned no boolean billed field for entry 972, so the plan cannot tell whether it is on an invoice and cannot delete it'],
-      ['carrying billed as null', null, 'the FreshBooks list returned no boolean billed field for entry 972, so the plan cannot tell whether it is on an invoice and cannot delete it'],
+    for (const [what, spoil] of [
+      ['missing its billed field', (e) => delete e.billed],
+      ['carrying billed as a string', (e) => { e.billed = 'false'; }],
+      ['carrying billed as null', (e) => { e.billed = null; }],
     ]) {
-      it(`blocks the deletion of an entry ${what}, names it, and gives no approval code`, async () => {
-        const lines = [pr('2026-10-23', 70, 0.25, 'primary')];
-        writeLedger({ [lines[0].key]: [971], 'acme/widgets:2026-10-23': [972] });
-        server.state.entries.push(held(971, lines[0].first_work, 'PR #70: Work'), held(972, at('2026-10-23 15:00:00'), 'PR #70: Work', { duration: 1800 }));
-        if (billed === undefined) delete entryOf(972).billed;
-        else entryOf(972).billed = billed;
-        const result = await plan(lines);
-        assert.equal(result.approval, null);
-        assert.deepEqual(result.delete, []);
-        assert.deepEqual(result.blocked, [{ action: 'delete', repo: 'acme/widgets', reason }]);
-        assert.match(await cli('plan', '--lines', linesFile(lines), '--format', 'table'), new RegExp(`Cannot delete: ${reason}\\.`));
-        await assert.rejects(push(lines, 'deadbeefdeadbeef'), /nothing was created, updated or deleted/);
-        assert.deepEqual([server.puts().length, entryOf(972).duration], [0, 1800]);
-      });
+      for (const [role, id, action] of [['surplus', 972, 'delete'], ['surviving', 971, 'update']]) {
+        it(`blocks a ${role} entry ${what}, names the entry, repo and date, and gives no approval code`, async () => {
+          const lines = [pr('2026-10-23', 70, 0.25, 'primary')];
+          writeLedger({ [lines[0].key]: [971], 'acme/widgets:2026-10-23': [972] });
+          server.state.entries.push(held(971, lines[0].first_work, 'PR #70: Work'), held(972, at('2026-10-23 15:00:00'), 'PR #70: Work', { duration: 1800 }));
+          spoil(entryOf(id));
+          const reason = `the FreshBooks list returned no boolean billed field for entry ${id}, matched to acme/widgets#70:2026-10-23 in acme/widgets on 2026-10-23, so the plan cannot tell whether it is on an invoice and cannot change or delete it`;
+          const result = await plan(lines);
+          assert.equal(result.approval, null);
+          assert.deepEqual(result.blocked, [{ action, repo: 'acme/widgets', reason }]);
+          assert.deepEqual(result.settled, []);
+          assert.ok((await cli('plan', '--lines', linesFile(lines), '--format', 'table')).includes(`Cannot ${action}: ${reason}.`));
+          await assert.rejects(push(lines, 'deadbeefdeadbeef'), /nothing was created, updated or deleted/);
+          assert.deepEqual([server.puts().length, server.deletes().length, entryOf(972).duration], [0, 0, 1800]);
+        });
+      }
     }
+
+    it('still blocks a combination with an invoiced entry when another of its entries has no boolean billed field', async () => {
+      const lines = [pr('2026-10-23', 70, 0.25, 'primary')];
+      writeLedger({ [lines[0].key]: [971], 'acme/widgets:2026-10-23': [972] });
+      server.state.entries.push(held(971, lines[0].first_work, 'PR #70: Work', { billed: true }), held(972, at('2026-10-23 15:00:00'), 'PR #70: Work', { duration: 1800, billed: null }));
+      const result = await plan(lines);
+      assert.equal(result.approval, null);
+      assert.deepEqual(result.blocked.map((b) => b.action), ['delete']);
+      assert.match(result.blocked[0].reason, /no boolean billed field for entry 972, matched to acme\/widgets#70:2026-10-23 in acme\/widgets on 2026-10-23/);
+      assert.deepEqual(result.settled.map((s) => s.ids), [[971, 972]]);
+    });
 
     it('plans the deletion of an entry that is on no invoice', async () => {
       const lines = [pr('2026-10-23', 70, 0.25, 'primary')];
@@ -2080,6 +2092,130 @@ describe('freshbooks', () => {
       assert.match(await cli('plan', '--lines', path, '--format', 'table'), /The lines bill 0\.25 h hourly over 1 entry and 0\.25 h flat-rate over 1 entry: one entry per issue or PR, repo, day and rate\./);
       await cli('flat-rate', '--lines', path, '--mark', 'acme/widgets#885');
       assert.deepEqual(created(await planOf()).map((c) => [c[0], c[2], c[3], c[5]]), [['acme/widgets#885:2026-10-19', 'flat-rate', 900, FLAT]]);
+    });
+
+    describe('guessed lines', () => {
+      const billed = (list) => Math.ceil(list.reduce((sum, l) => sum + l.active_seconds, 0) / 3 / 900) * 900;
+      const guessedKeys = (result) => [...new Set(result.skip.filter((s) => s.via === 'note').map((s) => s.key))];
+
+      it('leaves an issue line out of its PR entry when only an unrecorded entry carries its label, and keeps that entry as it is', async () => {
+        const issue = work({ kind: 'issue', number: 36, active: 1800 });
+        const pull = work({ number: 46, issue: 36, active: 2700 });
+        writeLedger({ [pull.key]: [4601] });
+        server.state.entries.push(held(4601, pull.first_work, 'PR #46: Search', { duration: 2700 }), held(4602, at('2026-10-19 12:00:00'), 'Issue #36: Search', { duration: 1800 }));
+        const result = await plan([issue, pull]);
+        assert.deepEqual(result.blocked, []);
+        assert.deepEqual(guessedKeys(result), [issue.key]);
+        assert.deepEqual(result.skip, [{ key: issue.key, label: 'Issue #36: Search', rate: 'as stored', existing_id: 4602, via: 'note' }]);
+        assert.deepEqual(result.update.map((u) => [u.id, u.key, u.to]), [[4601, pull.key, { duration: billed([pull]) }]]);
+        assert.deepEqual([result.create, result.delete], [[], []]);
+        assert.deepEqual([...guessedKeys(result), ...result.update.map((u) => u.key)], [issue.key, pull.key]);
+        assert.deepEqual(result.totals, [{ rate: 'hourly', entries: 1, hours: billed([pull]) / 3600 }, { rate: 'flat-rate', entries: 0, hours: 0 }]);
+        const table = await cli('plan', '--lines', linesFile([issue, pull]), '--format', 'table');
+        assert.match(table, /- Issue #36: Search `acme\/widgets#36:2026-10-19` \(entry 4602, matched by note only, as stored\)/);
+        assert.match(table, /The lines bill 0\.25 h hourly over 1 entry and 0\.00 h flat-rate over 0 entries: one entry per issue or PR, repo, day and rate\. These totals leave out 1 line matched by note only\./);
+        await push([issue, pull], result.approval);
+        assert.deepEqual([entryOf(4601).duration, entryOf(4602).duration, server.deletes().length], [900, 1800, 0]);
+        assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries, { [pull.key]: [4601] });
+      });
+
+      it('still bills the larger line when an unrecorded entry carries only the label of the smaller one', async () => {
+        const issue = work({ kind: 'issue', number: 36, active: 5400 });
+        const pull = work({ number: 46, issue: 36, active: 900 });
+        server.state.entries.push(held(4603, at('2026-10-19 12:00:00'), 'PR #46: Search'));
+        const result = await plan([issue, pull]);
+        assert.deepEqual(guessedKeys(result), [pull.key]);
+        assert.deepEqual(result.skip, [{ key: pull.key, label: 'PR #46: Search', rate: 'as stored', existing_id: 4603, via: 'note' }]);
+        assert.deepEqual(created(result), [[issue.key, [issue.key], 'hourly', billed([issue]), 'Issue #36: Search', 9]]);
+        assert.deepEqual([...result.create.flatMap((e) => e.keys), ...guessedKeys(result)], [issue.key, pull.key]);
+        const table = await cli('plan', '--lines', linesFile([issue, pull]), '--format', 'table');
+        assert.match(table, /- PR #46: Search `acme\/widgets#46:2026-10-19` \(entry 4603, matched by note only, as stored\)/);
+        assert.match(table, /These totals leave out 1 line matched by note only\./);
+        const report = await push([issue, pull], result.approval);
+        assert.deepEqual(report.created.map((c) => c.key), [issue.key]);
+        assert.deepEqual([entryOf(4603).duration, server.puts().length], [900, 0]);
+        assert.deepEqual(Object.keys(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries), [issue.key]);
+      });
+
+      it('keeps a plan with no guessed line as it was, with no note on the totals', async () => {
+        const lines = [work({ kind: 'issue', number: 36, active: 5400 }), work({ number: 46, issue: 36, active: 900 })];
+        server.state.entries.push(held(4603, at('2026-10-19 12:00:00'), 'PR #46: Search, by hand'));
+        const result = await plan(lines);
+        assert.deepEqual([result.skip, result.settled], [[], []]);
+        assert.deepEqual(created(result).map((c) => [c[0], c[1].length, c[3]]), [[lines[0].key, 2, billed(lines)]]);
+        assert.doesNotMatch(await cli('plan', '--lines', linesFile(lines), '--format', 'table'), /leave out|Settled/);
+      });
+    });
+
+    describe('settled entries', () => {
+      const other = work({ number: 90, active: 900, date: '2026-10-25' });
+      const settledOf = (result) => result.settled.map((s) => [s.key, s.ids, s.shares, s.held_hours, s.hours]);
+      const untouched = async (lines, ids) => {
+        const before = ids.map((id) => structuredClone(entryOf(id)));
+        const result = await plan(lines);
+        assert.deepEqual(result.blocked, []);
+        assert.deepEqual([result.update, result.delete, result.rekey], [[], [], []]);
+        assert.deepEqual(result.create.map((e) => e.key), [other.key]);
+        assert.match(result.approval, /^[0-9a-f]{16}$/);
+        assert.deepEqual(result.kept.filter((k) => ids.includes(k.id)), []);
+        const report = await push(lines, result.approval);
+        assert.deepEqual(report.created.map((c) => c.key), [other.key]);
+        assert.deepEqual([server.puts().length, server.deletes().length], [0, 0]);
+        assert.deepEqual(ids.map((id) => entryOf(id)), before);
+        return result;
+      };
+      const pair = (billedIds) => {
+        const issue = work({ kind: 'issue', number: 858, active: 2700 });
+        const pull = work({ number: 885, issue: 858, active: 900 });
+        writeLedger({ [issue.key]: [1102], [pull.key]: [1101] });
+        server.state.entries.push(held(1101, pull.first_work, 'PR #885: Search'), held(1102, issue.first_work, 'Issue #858: Search', { duration: 1800 }));
+        for (const id of billedIds) entryOf(id).billed = true;
+        return [issue, pull, other];
+      };
+
+      for (const [what, ids] of [['its surviving entry', [1102]], ['its surplus entry', [1101]], ['both of its entries', [1101, 1102]]]) {
+        it(`settles an issue with its PR when ${what} ${ids.length > 1 ? 'are' : 'is'} on an invoice, and still plans the other work of the repo`, async () => {
+          const lines = pair(ids);
+          const result = await untouched(lines, [1101, 1102]);
+          assert.deepEqual(settledOf(result), [[lines[0].key, [1102, 1101], [], 0.75, 0.5]]);
+          assert.deepEqual(result.settled[0].keys, [lines[0].key, lines[1].key]);
+          assert.deepEqual(result.totals, [{ rate: 'hourly', entries: 1, hours: 0.25 }, { rate: 'flat-rate', entries: 0, hours: 0 }]);
+        });
+      }
+
+      it('settles every line that shares an invoiced former general entry, creates none of them and changes none of their entries', async () => {
+        const p30 = work({ number: 30, active: 5400, date: '2026-10-21', former: 'primary' });
+        const p31 = work({ number: 31, active: 2700, date: '2026-10-21', former: 'shared' });
+        const p32 = work({ number: 32, active: 900, date: '2026-10-21', former: 'shared' });
+        writeLedger({ 'acme/widgets:2026-10-21': [2010], [p31.key]: [2012] });
+        server.state.entries.push(
+          held(2010, at('2026-10-21 15:00:00'), 'General development', { duration: 7200, billed: true }),
+          held(2012, p31.first_work, 'PR #31: Search', { duration: 1800 }),
+        );
+        const result = await untouched([p30, p31, p32, other], [2010, 2012]);
+        assert.deepEqual(settledOf(result), [
+          [p30.key, [2010], [], 2, 0.5],
+          [p31.key, [2012], [2010], 0.5, 0.25],
+          [p32.key, [], [2010], 0, 0.25],
+        ]);
+        assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries['acme/widgets:2026-10-21'], [2010]);
+      });
+
+      it('lists each settled entry in its own table section and says what the totals leave out', async () => {
+        const lines = pair([1102]);
+        const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
+        assert.match(table, /## Settled entries on an invoice\n\n\| Date \| Repo \| Note \| Entries \| FreshBooks h \| Lines h now \|\n\|---\|---\|---\|---\|---:\|---:\|\n\| 2026-10-19 \| acme\/widgets \| Issue #858: Search \| 1102, 1101 \| 0\.75 \| 0\.50 \|\n/);
+        assert.match(table, /Settled: 1 entry of the plan, whose time is on an invoice\. The plan changes, deletes and creates nothing for them\. Bill any time worked after the invoice by hand\./);
+        assert.match(table, /The lines bill 0\.25 h hourly over 1 entry and 0\.00 h flat-rate over 0 entries: one entry per issue or PR, repo, day and rate\. These totals leave out 1 settled entry\./);
+        assert.match(table, /Approval code: [0-9a-f]{16}/);
+        assert.doesNotMatch(table, /Cannot /);
+        server.state.entries.length = 0;
+        writeLedger({ 'acme/widgets:2026-10-21': [2010] });
+        server.state.entries.push(held(2010, at('2026-10-21 15:00:00'), 'General development', { billed: true }));
+        const shared = await cli('plan', '--lines', linesFile([work({ number: 30, active: 900, date: '2026-10-21', former: 'primary' }), work({ number: 32, active: 900, date: '2026-10-21', former: 'shared' })]), '--format', 'table');
+        assert.match(shared, /\| 2026-10-21 \| acme\/widgets \| PR #32: Search \| none; shares entry 2010 \| 0\.00 \| 0\.25 \|/);
+        assert.match(shared, /Nothing to create or update\./);
+      });
     });
 
     describe('deleting', () => {

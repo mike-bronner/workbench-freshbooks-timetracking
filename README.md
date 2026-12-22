@@ -22,7 +22,9 @@ for a set of lines that was approved.
   service, shows the review table, lets you mark PRs, issues and branch days
   as flat-rate, and runs `push.sh` only after you approve that table. The
   table names each surplus entry the push deletes, and the entry its time
-  moves into.
+  moves into. It also lists the entries it leaves alone because their time is
+  on an invoice, and the lines it leaves out because an entry may already
+  bill them.
 
 Both skills run the scripts below from the installed plugin. The scripts do
 every calculation and every FreshBooks call.
@@ -164,19 +166,23 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
 3. When one of its lines took over the largest share of a former general line
    (`former: primary`), the entry of that general line, by its ledger record
    or its tag.
-4. Only when steps 1 to 3 find nothing and the ledger records none of its
-   keys: an entry on the same local day, in the same project, whose note
-   equals the label of one of its lines. The compare ignores emoji and runs of
-   spaces, because FreshBooks strips some emoji. It never takes an entry that
-   the ledger records or that carries a tag.
+4. For each line whose own key neither the ledger nor a tag records: an
+   entry on the same local day, in the same project, whose note equals the
+   label of that line. The own key of a line with `former: primary` also
+   counts the key of its former general line. The compare ignores emoji and
+   runs of spaces, because FreshBooks strips some emoji. It never takes an
+   entry that the ledger records or that carries a tag.
 
 - An entry with no match is created.
 - An entry whose lines only share former general time (`former: shared`) is
   not created, and is named in the table, when an unrecorded entry on the same
   day and project carries the note of the primary entry, because that entry
   may bill it.
-- An entry matched by its note alone is skipped as "matched by note only". The
-  plan never changes or deletes it.
+- A line that step 4 matches is left out of its entry, because the entry it
+  matched may already bill it, by hand or as a create whose answer was lost.
+  The table skips it as "matched by note only", under its own label. The other
+  lines of the entry combine and round as usual. The plan never changes,
+  deletes or records an entry matched by note alone.
 
 ### The surviving entry and the deletions
 
@@ -187,10 +193,8 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
   into the survivor.
 - The plan never deletes an entry matched by note alone, an entry that neither
   the ledger nor a tag records, or an entry that no line matches.
-- These block the plan with a "Cannot" line:
-  - An entry that more than one entry of the plan matches.
-  - A surplus entry that FreshBooks lists as billed, that is, on an invoice.
-  - A surplus entry that FreshBooks lists with no boolean `billed` field.
+- An entry that more than one entry of the plan matches blocks the plan with
+  a "Cannot" line.
 - The approval code covers each deletion: the entry id, its key, its
   survivor, and its date, note, hours and service.
 - Before any FreshBooks call, `push.sh` refuses the whole plan when a
@@ -201,6 +205,22 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
   - names a survivor that the plan does not keep, as an update or as an
     unchanged entry;
   - is also created, updated, kept as the entry of a line, or deleted twice.
+
+### Entries on an invoice
+
+- An entry of the plan is settled when FreshBooks lists any entry that steps
+  1 to 3 found for it as billed, that is, on an invoice. The plan changes and
+  deletes none of its entries, and creates nothing for it.
+- Every line that shares the time of an invoiced former general entry on its
+  day is settled too, with or without an entry of its own.
+- A settled entry never blocks the plan. The other work of the repo gets its
+  plan and its approval code.
+- The table lists each settled entry under "Settled entries on an invoice",
+  with its date, repo, note and entry ids, the hours FreshBooks holds and the
+  hours the lines give now. Time worked after the invoice is billed by hand.
+- An entry that steps 1 to 3 found, surviving or surplus, that FreshBooks
+  lists with no boolean `billed` field blocks the plan. The "Cannot" line
+  names the entry, the repo and the date.
 
 ### Updates and kept durations
 
@@ -251,8 +271,8 @@ delete" line per problem:
   holds an internal key, once its tag is dropped.
 - A former general entry that the ledger records has to move to the service
   of its day, but has no note, or a note that holds an internal key.
-- A surplus entry is on an invoice, or FreshBooks lists it with no boolean
-  `billed` field.
+- FreshBooks lists an entry that steps 1 to 3 found with no boolean `billed`
+  field.
 
 ### The plan table
 
@@ -264,11 +284,17 @@ delete" line per problem:
 - "Existing entries to delete": the date, note and hours of each surplus
   entry, its id and match, the entry its time moves into, and its service
   change.
+- "Settled entries on an invoice": the date, repo, note and entry ids of each
+  settled entry, the entry of a former general day it shares, the hours
+  FreshBooks holds and the hours the lines give now. A "Settled" line counts
+  them.
 - Summary lines: "To create" with hourly and flat-rate hours, "To update"
   with the number of each kind of change, "Duration changes" per rate, and
   "To delete" with the number of entries and their hours.
 - "The lines bill" gives the hours and the number of entries per rate, for
-  every entry of the plan, new or already in FreshBooks.
+  every entry of the plan, new or already in FreshBooks. It leaves out the
+  settled entries and the lines matched by note only, and then says how many
+  of each it leaves out.
 - The "Duration kept" list and the list of unchanged entries.
 - One approval code that covers each new entry, each update and each
   deletion. A plan whose only change is a deletion has one too. A changed
@@ -309,7 +335,8 @@ delete" line per problem:
 - `ledger.json` beside the config maps the key of each line to the ids of its
   FreshBooks entries.
 - A plan or a push with no "Cannot" line records the matches by ledger or
-  tag. A match by note alone is a guess, and never reaches the ledger.
+  tag. A match by note alone is a guess, and never reaches the ledger. The
+  FreshBooks entries of a settled entry stay out of it too.
 - The push records each new entry as soon as FreshBooks returns its id. When
   the ledger cannot record it, the push stops and reports the entry as
   created.
