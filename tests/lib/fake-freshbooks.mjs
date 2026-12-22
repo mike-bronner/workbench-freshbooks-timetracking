@@ -96,6 +96,12 @@ export async function fakeFreshbooks({ events = [], redirectUri = 'https://local
       Object.assign(entry, body.time_entry);
       return [200, { time_entry: entry }];
     }],
+    ['DELETE', /^\/timetracking\/business\/77\/time_entries\/\d+$/, (url) => {
+      const index = state.entries.findIndex((e) => e.id === Number(url.pathname.split('/').at(-1)));
+      if (index === -1) return [404, { error: 'no entry' }];
+      state.entries.splice(index, 1);
+      return [204, undefined];
+    }],
   ];
 
   const server = createServer(async (req, res) => {
@@ -107,14 +113,16 @@ export async function fakeFreshbooks({ events = [], redirectUri = 'https://local
     const auth = req.headers.authorization ?? null;
     state.log.push({ method: req.method, path: url.pathname, url: req.url, headers: req.headers, body });
     events.push(`http ${req.method} ${url.pathname} ${auth ?? ''}`.trim());
+    const route = routes.find(([method, path]) => method === req.method && path.test(url.pathname));
     const failure = state.failures.findIndex((f) => f.method === req.method && url.pathname.endsWith(f.path));
     if (failure !== -1) {
       const [f] = state.failures.splice(failure, 1);
-      return send(res, f.status, f.body ?? { error: 'injected' }, f.headers);
+      if (f.apply) route[2](url, body);
+      if (f.drop) return res.destroy();
+      return send(res, f.status, Object.hasOwn(f, 'body') ? f.body : { error: 'injected' }, f.headers);
     }
     if (url.pathname === '/auth/oauth/token' && req.method === 'POST') return token(body, res);
     if (!auth || !state.access.has(auth.replace(/^Bearer /, ''))) return send(res, 401, { error: 'unauthenticated' });
-    const route = routes.find(([method, path]) => method === req.method && path.test(url.pathname));
     if (!route) return send(res, 404, { error: 'no route' });
     const [status, payload] = route[2](url, body);
     return send(res, status, payload);
@@ -126,6 +134,7 @@ export async function fakeFreshbooks({ events = [], redirectUri = 'https://local
     url: `http://127.0.0.1:${server.address().port}`,
     posts: () => state.log.filter((r) => r.method === 'POST' && r.path.includes('time_entries')),
     puts: () => state.log.filter((r) => r.method === 'PUT'),
+    deletes: () => state.log.filter((r) => r.method === 'DELETE'),
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

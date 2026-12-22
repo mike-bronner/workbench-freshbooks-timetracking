@@ -655,7 +655,7 @@ describe('freshbooks', () => {
       assert.match(table, /No approval code until every "Cannot" line above is fixed\./);
       assert.doesNotMatch(table, /Approval code:/);
       for (const code of [before, 'null', 'deadbeefdeadbeef']) {
-        await assert.rejects(push(lines, code), /no flat-rate service mapped.*; nothing was created or updated/);
+        await assert.rejects(push(lines, code), /no flat-rate service mapped.*; nothing was created, updated or deleted/);
       }
       assert.equal(server.posts().length, 0);
     });
@@ -670,7 +670,7 @@ describe('freshbooks', () => {
       const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
       assert.match(table, /Cannot update: acme\/widgets has lines marked flat-rate but no flat-rate service mapped\./);
       assert.doesNotMatch(table, /Approval code:/);
-      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /no flat-rate service mapped.*; nothing was created or updated/);
+      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /no flat-rate service mapped.*; nothing was created, updated or deleted/);
       assert.deepEqual([server.posts().length, server.puts().length], [0, 0]);
     });
 
@@ -866,7 +866,7 @@ describe('freshbooks', () => {
     it('makes no PUT without a code, with a wrong code, or after FreshBooks, a mark or the lines change', async () => {
       const { approval } = await plan(lines);
       await assert.rejects(cli('push', '--lines', linesFile(lines)), /needs --approve/);
-      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /does not match the current plan; nothing was created or updated/);
+      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /does not match the current plan; nothing was created, updated or deleted/);
       server.state.entries.find((e) => e.id === 602).service_id = 12;
       await assert.rejects(push(lines, approval), /does not match/);
       server.state.entries.find((e) => e.id === 602).service_id = 9;
@@ -920,7 +920,7 @@ describe('freshbooks', () => {
         ]);
         const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
         assert.match(table, new RegExp(`Cannot update: the FreshBooks list did not return ${field} for entry 601, so the plan cannot send the full entry that a FreshBooks update requires\\.`));
-        await assert.rejects(push(lines, 'deadbeefdeadbeef'), /did not return.*; nothing was created or updated/);
+        await assert.rejects(push(lines, 'deadbeefdeadbeef'), /did not return.*; nothing was created, updated or deleted/);
         assert.deepEqual([server.posts().length, server.puts().length], [0, 0]);
       });
     }
@@ -981,7 +981,7 @@ describe('freshbooks', () => {
         { ...good, to: {} },
         { ...good, id: '601' },
       ]) {
-        await assert.rejects(attempt(bad), /does not change only the billable flag, service, note or duration of a matched entry, or its note holds an internal key; nothing was created or updated/);
+        await assert.rejects(attempt(bad), /does not change only the billable flag, service, note or duration of a matched entry, or its note holds an internal key; nothing was created, updated or deleted/);
       }
       assert.equal(server.puts().length, 0);
       const report = await attempt(good);
@@ -1053,7 +1053,7 @@ describe('freshbooks', () => {
       const twice = await plan(lines);
       assert.equal(twice.approval, null);
       assert.deepEqual(twice.blocked.map((b) => b.reason), [`entry 602 matches more than one line (${lines[0].key}, ${lines[1].key}), so it is ambiguous`]);
-      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /ambiguous; nothing was created or updated/);
+      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /ambiguous; nothing was created, updated or deleted/);
       assert.equal(server.puts().length, 0);
     });
 
@@ -1062,7 +1062,7 @@ describe('freshbooks', () => {
       const result = await plan(lines);
       assert.equal(result.approval, null);
       assert.deepEqual(result.blocked.map((b) => b.reason), [`entry 603 matches more than one line (${lines[1].key}, ${lines[2].key}), so it is ambiguous`]);
-      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /ambiguous; nothing was created or updated/);
+      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /ambiguous; nothing was created, updated or deleted/);
       assert.deepEqual([server.posts().length, server.puts().length], [0, 0]);
     });
 
@@ -1097,7 +1097,7 @@ describe('freshbooks', () => {
       const table = await cli('plan', '--lines', linesFile(lines.slice(1, 3)), '--format', 'table');
       assert.doesNotMatch(table, /none →|Existing entries to update/);
       assert.match(table, /Cannot update: the FreshBooks list did not return billable, service_id for entry 602, entry 603/);
-      await assert.rejects(push(lines.slice(1, 3), 'deadbeefdeadbeef'), /did not return.*; nothing was created or updated/);
+      await assert.rejects(push(lines.slice(1, 3), 'deadbeefdeadbeef'), /did not return.*; nothing was created, updated or deleted/);
       assert.equal(server.puts().length, 0);
     });
 
@@ -1112,7 +1112,7 @@ describe('freshbooks', () => {
         ]);
         const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
         assert.match(table, new RegExp(`Cannot update: the FreshBooks list returned no valid ${field} for entry 601`));
-        await assert.rejects(push(lines, 'deadbeefdeadbeef'), /returned no valid.*; nothing was created or updated/);
+        await assert.rejects(push(lines, 'deadbeefdeadbeef'), /returned no valid.*; nothing was created, updated or deleted/);
         assert.deepEqual([server.posts().length, server.puts().length], [0, 0]);
       });
     }
@@ -1257,7 +1257,7 @@ describe('freshbooks', () => {
         [806, 'hourly', { note: 'Work on branch main' }],
       ]);
       assert.deepEqual(result.delete, [{
-        key: 'acme/widgets:2026-10-04', id: 802, repo: 'acme/widgets', date: '2026-10-04', note: 'General development [wbi:acme/widgets:2026-10-04]', hours: 0.25, into: 801, via: 'tag', rate: 'hourly', service: { from: FLAT, to: 9 },
+        key: 'acme/widgets:2026-10-04', id: 802, repo: 'acme/widgets', date: '2026-10-04', note: 'General development [wbi:acme/widgets:2026-10-04]', hours: 0.25, into: 801, via: 'tag', rate: 'hourly', billed: false, service: { from: FLAT, to: 9 },
       }]);
       assert.deepEqual(result.skip, []);
       const day = (date) => [...result.create.filter((e) => e.date === date).map((e) => e.time_entry.duration), ...result.update.filter((u) => u.date === date).map((u) => u.time_entry.duration)];
@@ -1273,23 +1273,19 @@ describe('freshbooks', () => {
       assert.match(table, /Approval code: [0-9a-f]{16}/);
     });
 
-    it('refuses to push a plan that deletes an entry, and changes nothing in FreshBooks', async () => {
+    it('creates, then updates, then deletes after approval, reports each deleted entry with its key and id, and leaves nothing to do', async () => {
       surplus();
-      const before = structuredClone(server.state.entries);
       const result = await plan(lines);
-      assert.equal(result.delete.length, 1);
-      await assert.rejects(push(lines, result.approval), /push: the plan deletes 1 existing entry, which this release cannot do yet; nothing was created, updated or deleted/);
-      assert.deepEqual([server.posts().length, server.puts().length], [0, 0]);
-      assert.ok(server.state.log.every((r) => r.method !== 'DELETE'));
-      assert.deepEqual(server.state.entries, before);
-    });
-
-    it('refuses at push a plan with deletions or without a deletion list, before it calls FreshBooks', async () => {
-      const bare = { business_id: 77, blocked: [], create: [], update: [], skip: [], matched: [], approval: approvalCode(77, [], []) };
-      await assert.rejects(pushPlan({ client: null, plan: bare, approval: bare.approval }), /deletes an unknown number of existing entries, which this release cannot do yet/);
-      const two = { ...bare, delete: [{ id: 1 }, { id: 2 }] };
-      await assert.rejects(pushPlan({ client: null, plan: two, approval: bare.approval }), /deletes 2 existing entries, which this release cannot do yet/);
-      assert.equal(server.state.log.length, 0);
+      const report = await push(lines, result.approval);
+      const calls = server.state.log.filter((r) => r.path.includes('time_entries') && r.method !== 'GET');
+      assert.deepEqual(calls.map((r) => r.method), ['POST', 'PUT', 'PUT', 'PUT', 'PUT', 'DELETE']);
+      assert.equal(calls.at(-1).path, '/timetracking/business/77/time_entries/802');
+      assert.deepEqual(report.deleted, [{ key: 'acme/widgets:2026-10-04', id: 802, into: 801 }]);
+      assert.deepEqual([report.failed, report.not_attempted, report.deletions_not_attempted], [null, [], []]);
+      assert.ok(!ids().includes(802));
+      assert.ok(!Object.values(ledger().entries).flat().includes(802));
+      const again = await plan(lines);
+      assert.deepEqual([again.create, again.update, again.delete, again.blocked], [[], [], [], []]);
     });
 
     it('applies the correction in place, records every entry in the ledger, and leaves nothing to do after it', async () => {
@@ -1304,9 +1300,9 @@ describe('freshbooks', () => {
       assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries, {
         'acme/gadgets:2026-10-05': [806],
         'acme/widgets#45:2026-10-04': [801],
+        'acme/widgets#46:2026-10-06': [803],
         'acme/widgets#47:2026-10-06': [804],
         'acme/widgets#48:2026-10-06': [report.created[0].id],
-        'acme/widgets:2026-10-06': [803],
       });
       const again = await plan(lines);
       assert.deepEqual([again.create, again.update, again.delete, again.blocked], [[], [], [], []]);
@@ -1668,7 +1664,7 @@ describe('freshbooks', () => {
       assert.equal(result.approval, null);
       assert.deepEqual(result.blocked.map((b) => b.reason), ['entry 870, recorded for acme/widgets:2026-10-23, has no note or a note that holds an internal key, so the plan cannot send it back to FreshBooks as it is']);
       assert.ok(result.update.every((u) => u.id !== 870));
-      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /holds an internal key.*nothing was created or updated/);
+      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /holds an internal key.*nothing was created, updated or deleted/);
       assert.equal(server.puts().length, 0);
     });
 
@@ -1680,7 +1676,7 @@ describe('freshbooks', () => {
       assert.equal(result.approval, null);
       assert.deepEqual(result.blocked.map((b) => b.reason), ['entry 870, recorded for acme/widgets:2026-10-23, has no note or a note that holds an internal key, so the plan cannot send it back to FreshBooks as it is']);
       assert.ok(result.update.every((u) => u.id !== 870));
-      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /entry 870.*has no note.*nothing was created or updated/);
+      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /entry 870.*has no note.*nothing was created, updated or deleted/);
       assert.equal(server.puts().length, 0);
     });
 
@@ -1921,7 +1917,7 @@ describe('freshbooks', () => {
         assert.deepEqual(result.delete, []);
         assert.deepEqual(result.blocked, [{ action: 'delete', repo: 'acme/widgets', reason }]);
         assert.match(await cli('plan', '--lines', linesFile(lines), '--format', 'table'), new RegExp(`Cannot delete: ${reason}\\.`));
-        await assert.rejects(push(lines, 'deadbeefdeadbeef'), /nothing was created or updated/);
+        await assert.rejects(push(lines, 'deadbeefdeadbeef'), /nothing was created, updated or deleted/);
         assert.deepEqual([server.puts().length, entryOf(972).duration], [0, 1800]);
       });
     }
@@ -2084,6 +2080,281 @@ describe('freshbooks', () => {
       assert.match(await cli('plan', '--lines', path, '--format', 'table'), /The lines bill 0\.25 h hourly over 1 entry and 0\.25 h flat-rate over 1 entry: one entry per issue or PR, repo, day and rate\./);
       await cli('flat-rate', '--lines', path, '--mark', 'acme/widgets#885');
       assert.deepEqual(created(await planOf()).map((c) => [c[0], c[2], c[3], c[5]]), [['acme/widgets#885:2026-10-19', 'flat-rate', 900, FLAT]]);
+    });
+
+    describe('deleting', () => {
+      const former = (date) => `acme/widgets:${date}`;
+      const ledger = () => JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries;
+      const surplusDay = () => {
+        const lines = [work({ number: 70, active: 2700, date: '2026-10-23', former: 'primary' })];
+        writeLedger({ [lines[0].key]: [971], [former('2026-10-23')]: [972, 973] });
+        server.state.entries.push(
+          held(971, lines[0].first_work, 'PR #70: Search'),
+          held(972, at('2026-10-23 15:00:00'), 'PR #70: Search', { duration: 1800 }),
+          held(973, at('2026-10-23 16:00:00'), 'PR #70: Search', { duration: 900 }),
+        );
+        return lines;
+      };
+
+      it('pushes a plan whose only change is a deletion, and drops each deleted entry from the ledger', async () => {
+        const lines = surplusDay();
+        const result = await plan(lines);
+        assert.deepEqual([result.create, result.update, result.blocked], [[], [], []]);
+        const report = await push(lines, result.approval);
+        assert.deepEqual(report.deleted, [{ key: former('2026-10-23'), id: 972, into: 971 }, { key: former('2026-10-23'), id: 973, into: 971 }]);
+        assert.deepEqual(server.deletes().map((r) => r.path.split('/').at(-1)), ['972', '973']);
+        assert.deepEqual(server.state.entries.map((e) => e.id), [971]);
+        assert.deepEqual(ledger(), { [lines[0].key]: [971] });
+        const again = await plan(lines);
+        assert.deepEqual([again.create, again.update, again.delete, again.blocked], [[], [], [], []]);
+      });
+
+      for (const [step, method, path] of [['create', 'POST', 'time_entries'], ['update', 'PUT', 'time_entries/921']]) {
+        it(`deletes nothing and lists every deletion as not attempted when a ${step} fails, and a rerun finishes the job`, async () => {
+          const lines = [work({ number: 20, active: 5400, date: '2026-10-20', former: 'primary' }), work({ number: 22, active: 900, date: '2026-10-20' })];
+          writeLedger({ [lines[0].key]: [921], [former('2026-10-20')]: [923, 924] });
+          server.state.entries.push(
+            held(921, lines[0].first_work, 'PR #20: Search'),
+            held(923, at('2026-10-20 15:00:00'), 'PR #20: Search', { duration: 2700 }),
+            held(924, at('2026-10-20 16:00:00'), 'PR #20: Search'),
+          );
+          const result = await plan(lines);
+          assert.deepEqual([result.create.length, result.update.map((u) => u.id), result.delete.map((d) => d.id)], [1, [921], [923, 924]]);
+          server.state.failures.push({ method, path, status: 500 });
+          await assert.rejects(push(lines, result.approval), (error) => {
+            assert.equal(error.report.failed.action, step);
+            assert.deepEqual(error.report.deleted, []);
+            assert.deepEqual(error.report.deletions_not_attempted, [{ key: former('2026-10-20'), id: 923 }, { key: former('2026-10-20'), id: 924 }]);
+            return true;
+          });
+          assert.deepEqual([server.deletes().length, Boolean(entryOf(923)), Boolean(entryOf(924))], [0, true, true]);
+          assert.deepEqual(ledger()[former('2026-10-20')], [923, 924]);
+          const report = await planAndPush(lines);
+          assert.deepEqual(report.deleted.map((d) => d.id), [923, 924]);
+          const again = await plan(lines);
+          assert.deepEqual([again.create, again.update, again.delete, again.blocked], [[], [], [], []]);
+        });
+      }
+
+      const outcome = async (failure, check) => {
+        const lines = surplusDay();
+        const { approval } = await plan(lines);
+        server.state.failures.push({ method: 'DELETE', path: 'time_entries/972', ...failure });
+        await assert.rejects(push(lines, approval), (error) => {
+          assert.deepEqual({ ...error.report.failed, error: null }, { action: 'delete', key: former('2026-10-23'), id: 972, into: 971, deleted: check.state, error: null });
+          assert.match(error.report.failed.error, check.says);
+          assert.match(error.message, /^push: stopped at entry 972 of acme\/widgets:2026-10-23: /);
+          assert.deepEqual(error.report.deletions_not_attempted, [{ key: former('2026-10-23'), id: 973 }]);
+          return true;
+        });
+        assert.deepEqual(server.deletes().length, 1);
+        assert.ok(entryOf(973));
+        return lines;
+      };
+
+      it('reports a 404 as gone, drops the entry from the ledger, stops, and a rerun plans without it', async () => {
+        const lines = await outcome({ status: 404, apply: true }, { state: 'gone', says: /HTTP 404, so entry 972 is gone, and the ledger no longer records it\. A rerun plans again without it/ });
+        assert.deepEqual(ledger()[former('2026-10-23')], [973]);
+        const again = await plan(lines);
+        assert.deepEqual([again.blocked, again.delete.map((d) => d.id)], [[], [973]]);
+      });
+
+      it('reports a refusal as still existing, keeps the entry in the ledger, and a rerun deletes it', async () => {
+        const lines = await outcome({ status: 403 }, { state: 'no', says: /HTTP 403.*FreshBooks refused, so entry 972 still exists and still bills its time beside entry 971\. A rerun tries the deletion again/ });
+        assert.ok(entryOf(972));
+        assert.deepEqual(ledger()[former('2026-10-23')], [972, 973]);
+        const report = await planAndPush(lines);
+        assert.deepEqual(report.deleted.map((d) => d.id), [972, 973]);
+      });
+
+      it('never reads a 404 from the token endpoint during a refresh as a deleted entry', async () => {
+        const lines = surplusDay();
+        const { approval } = await plan(lines);
+        server.state.failures.push({ method: 'DELETE', path: 'time_entries/972', status: 401 }, { method: 'POST', path: 'oauth/token', status: 404 });
+        await assert.rejects(push(lines, approval), (error) => {
+          assert.equal(error.report.failed.deleted, 'no');
+          assert.match(error.report.failed.error, /token endpoint answered HTTP 404.*entry 972 still exists/);
+          return true;
+        });
+        assert.ok(entryOf(972));
+        assert.deepEqual(ledger()[former('2026-10-23')], [972, 973]);
+      });
+
+      for (const [what, failure, says] of [
+        ['a dropped connection', { drop: true, apply: true }, /DELETE .* failed: /],
+        ['an HTTP 500', { status: 500 }, /HTTP 500/],
+        ['an HTTP 408', { status: 408 }, /HTTP 408/],
+        ['an HTTP 200 with a body', { status: 200, body: { time_entry: { id: 972 } } }, /answered the deletion of entry 972 with HTTP 200 and a body, not with 204 and no body/],
+        ['an HTTP 200 with no body', { status: 200, body: undefined }, /answered the deletion of entry 972 with HTTP 200 and no body, not with 204 and no body/],
+      ]) {
+        it(`reports ${what} as unknown, keeps the entry in the ledger, and says what to do before a rerun`, async () => {
+          await outcome(failure, { state: 'unknown', says: new RegExp(`${says.source}.*Entry 972 may or may not still exist\\. Look it up in FreshBooks before a rerun: if it still exists, a rerun deletes it, and if it is gone, remove 972 from acme/widgets:2026-10-23 in ledger\\.json beside the config first, or the next plan blocks on it`) });
+          assert.deepEqual(ledger()[former('2026-10-23')], [972, 973]);
+        });
+      }
+
+      it('after an unknown outcome on a deleted entry, blocks the next plan with the same way forward, and plans again once the ledger drops it', async () => {
+        const lines = await outcome({ drop: true, apply: true }, { state: 'unknown', says: /may or may not still exist/ });
+        const blocked = await plan(lines);
+        assert.equal(blocked.approval, null);
+        assert.match(blocked.blocked.map((b) => b.reason).join('\n'), /the ledger records entry 972 for acme\/widgets:2026-10-23, but FreshBooks lists no such entry .*\. If it was deleted or moved, remove 972 from acme\/widgets:2026-10-23 in ledger\.json beside the config/);
+        writeLedger({ ...ledger(), [former('2026-10-23')]: [973] });
+        const report = await planAndPush(lines);
+        assert.deepEqual(report.deleted.map((d) => d.id), [973]);
+      });
+
+      it('reports a deleted entry that the ledger cannot drop as deleted, names it, and stops', async () => {
+        const lines = surplusDay();
+        const { approval } = await plan(lines);
+        const file = linesFile(lines);
+        chmodSync(box.root, 0o555);
+        try {
+          await assert.rejects(cli('push', '--lines', file, '--approve', approval), (error) => {
+            assert.deepEqual(error.report.deleted, [{ key: former('2026-10-23'), id: 972, into: 971 }]);
+            assert.equal(error.report.failed.deleted, 'yes');
+            assert.match(error.report.failed.error, /^entry 972 is deleted, but the ledger could not drop it: .*\. Remove 972 from acme\/widgets:2026-10-23 in ledger\.json beside the config before a rerun, or the next plan blocks on it$/);
+            assert.deepEqual(error.report.deletions_not_attempted, [{ key: former('2026-10-23'), id: 973 }]);
+            return true;
+          });
+        } finally {
+          chmodSync(box.root, 0o755);
+        }
+        assert.deepEqual([Boolean(entryOf(972)), Boolean(entryOf(973))], [false, true]);
+      });
+
+      it('refuses before any call a deletion with no valid id, no ledger or tag match, no unbilled flag, no survivor, or that is also created, updated or kept', async () => {
+        const calls = [];
+        const client = { request: async (method, path) => { calls.push([method, path]); return { status: 204, empty: true }; } };
+        const K = (n) => `acme/widgets#${n}:2026-10-23`;
+        const d = { key: K(2), id: 2, repo: 'acme/widgets', date: '2026-10-23', note: 'PR #2: Search', hours: 0.25, into: 1, via: 'ledger', rate: 'hourly', billed: false, service: { from: 9, to: 9 } };
+        const base = {
+          business_id: 77, blocked: [], create: [], update: [], delete: [d], kept: [],
+          skip: [{ key: K(1), label: 'PR #1: Search', rate: 'hourly', existing_id: 1 }, { key: K(3), label: 'PR #3: Search', rate: 'hourly', existing_id: 3 }],
+          matched: [1, 2, 3, 4].map((n) => ({ key: K(n), id: n, via: 'ledger' })),
+        };
+        const attempt = (fields) => {
+          const crafted = { ...base, ...fields };
+          const approval = approvalCode(77, crafted.create, crafted.update, crafted.delete);
+          return pushPlan({ client, plan: { ...crafted, approval }, approval });
+        };
+        const update = { key: K(2), id: 2, repo: 'acme/widgets', from: { duration: 1800 }, to: { duration: 900 }, time_entry: { is_logged: true, started_at: at('2026-10-23 10:00:00'), duration: 900, note: 'PR #2: Search', client_id: 5, project_id: 40, service_id: 9, billable: true } };
+        for (const [fields, says] of [
+          [{ delete: [{ ...d, id: 0 }] }, /has no valid entry id or key/],
+          [{ delete: [{ ...d, id: '2' }] }, /has no valid entry id or key/],
+          [{ delete: [{ ...d, key: 'mike' }] }, /has no valid entry id or key/],
+          [{ delete: [{ ...d, via: 'note' }] }, /was not matched by the ledger or a tag/],
+          [{ matched: base.matched.filter((m) => m.id !== 2) }, /was not matched by the ledger or a tag/],
+          [{ matched: base.matched.map((m) => (m.id === 2 ? { ...m, via: 'note' } : m)) }, /was not matched by the ledger or a tag/],
+          [{ delete: [{ ...d, billed: true }] }, /is not listed as unbilled/],
+          [{ delete: [{ ...d, billed: undefined }] }, /is not listed as unbilled/],
+          [{ delete: [{ ...d, into: 99 }] }, /which is no entry of this plan that keeps its time/],
+          [{ delete: [{ ...d, into: 2 }] }, /which is no entry of this plan that keeps its time/],
+          [{ delete: [{ ...d, into: 4 }] }, /which is no entry of this plan that keeps its time/],
+          [{ delete: [{ ...d, into: 3 }, { ...d, key: K(3), id: 3, into: 1 }] }, /which is no entry of this plan that keeps its time/],
+          [{ create: [{ key: K(5), keys: [K(5), K(2)], time_entry: { note: 'PR #5: Search' } }] }, /is also created, updated, kept as the entry of a line or deleted twice/],
+          [{ update: [update] }, /is also created, updated, kept as the entry of a line or deleted twice/],
+          [{ skip: [...base.skip, { key: K(2), label: 'PR #2: Search', rate: 'hourly', existing_id: 2 }] }, /is also created, updated, kept as the entry of a line or deleted twice/],
+          [{ delete: [d, { ...d, key: K(3), id: 3, into: 2 }] }, /is also created, updated, kept as the entry of a line or deleted twice/],
+          [{ delete: [d, d] }, /is also created, updated, kept as the entry of a line or deleted twice/],
+          [{ delete: undefined }, /the plan holds no list of deletions/],
+        ]) {
+          await assert.rejects(attempt(fields), (error) => {
+            assert.match(error.message, says);
+            assert.match(error.message, /nothing was created, updated or deleted/);
+            return true;
+          });
+        }
+        assert.deepEqual(calls, []);
+        const report = await attempt({});
+        assert.deepEqual(report.deleted, [{ key: K(2), id: 2, into: 1 }]);
+        assert.deepEqual(calls, [['DELETE', '/timetracking/business/77/time_entries/2']]);
+      });
+
+      it('leaves nothing to do after a full push for a former general pair, a surviving former general entry, an issue with its PR and a shared general day, also when another line grows largest', async () => {
+        const lines = [
+          work({ number: 20, active: 2700, date: '2026-10-20', former: 'primary' }),
+          work({ number: 30, active: 5400, date: '2026-10-21', former: 'primary' }),
+          work({ number: 31, active: 5400, date: '2026-10-21', former: 'shared' }),
+          work({ kind: 'issue', number: 858, active: 1800, date: '2026-10-22' }),
+          work({ number: 885, issue: 858, active: 900, date: '2026-10-22' }),
+          work({ number: 40, active: 2700, date: '2026-10-23', former: 'primary' }),
+          work({ number: 41, active: 2700, date: '2026-10-23', former: 'shared' }),
+          work({ number: 42, active: 2700, date: '2026-10-23', former: 'shared' }),
+        ];
+        const [p20, p30, p31, i858, p885, p40, p41, p42] = lines;
+        writeLedger({
+          [p20.key]: [2001], [former('2026-10-20')]: [2002],
+          [former('2026-10-21')]: [2010, 2011], [p31.key]: [2012],
+          [i858.key]: [2021], [p885.key]: [2022],
+          [p40.key]: [2031], [p41.key]: [2032], [former('2026-10-23')]: [2033],
+        });
+        server.state.entries.push(
+          held(2001, p20.first_work, 'PR #20: Search'),
+          held(2002, at('2026-10-20 15:00:00'), 'PR #20: Search', { duration: 1800 }),
+          held(2010, at('2026-10-21 15:00:00'), 'PR #30: Search'),
+          held(2011, at('2026-10-21 16:00:00'), 'PR #30: Search'),
+          held(2012, p31.first_work, 'PR #31: Search'),
+          held(2021, i858.first_work, 'Issue #858: Search'),
+          held(2022, p885.first_work, 'PR #885: Search'),
+          held(2031, p40.first_work, 'PR #40: Search'),
+          held(2032, p41.first_work, 'PR #41: Search'),
+          held(2033, at('2026-10-23 15:00:00'), 'PR #40: Search', { duration: 2700 }),
+        );
+        const result = await plan(lines);
+        assert.deepEqual(result.delete.map((d) => [d.id, d.into]), [[2002, 2001], [2011, 2010], [2022, 2021], [2033, 2031]]);
+        assert.deepEqual(result.create.map((e) => e.key), [p42.key]);
+        const report = await push(lines, result.approval);
+        assert.deepEqual(report.deleted.map((d) => d.id), [2002, 2011, 2022, 2033]);
+        assert.deepEqual(ledger(), {
+          [p20.key]: [2001], [p30.key]: [2010], [p31.key]: [2012], [i858.key]: [2021],
+          [p40.key]: [2031], [p41.key]: [2032], [p42.key]: [report.created[0].id],
+        });
+        const again = await plan(lines);
+        assert.deepEqual([again.create, again.update, again.delete, again.blocked], [[], [], [], []]);
+
+        const grown = [
+          p20,
+          { ...p30, former: 'shared', active_seconds: 2700, billable_hours: 0.25 },
+          { ...p31, former: 'primary' },
+          { ...i858, active_seconds: 900 },
+          { ...p885, active_seconds: 1800 },
+          { ...p40, former: 'shared' },
+          { ...p41, former: 'primary' },
+          p42,
+        ];
+        const later = await plan(grown);
+        assert.deepEqual([later.create, later.delete, later.blocked], [[], [], []]);
+        assert.deepEqual(later.update.map((u) => [u.id, u.to]), [[2010, { duration: 900 }]]);
+      });
+
+      it('moves a surviving former general entry to its line in the ledger only after the push, or at a plan with nothing to change', async () => {
+        const lines = [work({ number: 30, active: 5400, date: '2026-10-21', former: 'primary' }), work({ number: 31, active: 5400, date: '2026-10-21', former: 'shared' })];
+        const [p30, p31] = lines;
+        writeLedger({ [former('2026-10-21')]: [2010], [p31.key]: [2012] });
+        server.state.entries.push(held(2010, at('2026-10-21 15:00:00'), 'PR #30: Search'), held(2012, p31.first_work, 'PR #31: Search', { duration: 1800 }));
+        const result = await plan(lines);
+        assert.deepEqual(result.rekey, [{ id: 2010, from: former('2026-10-21'), to: p30.key }]);
+        assert.deepEqual(ledger()[former('2026-10-21')], [2010]);
+        assert.equal((await plan(lines)).approval, result.approval);
+        const file = linesFile(lines);
+        chmodSync(box.root, 0o555);
+        try {
+          await assert.rejects(cli('push', '--lines', file, '--approve', result.approval), (error) => {
+            assert.deepEqual(error.report.updated.map((u) => u.id), [2010]);
+            assert.deepEqual(error.report.failed.action, 'ledger');
+            assert.match(error.report.failed.error, /^every change is in FreshBooks, but the ledger could not record entry 2010 under acme\/widgets#30:2026-10-21 instead of acme\/widgets:2026-10-21: .*\. A rerun of bin\/plan\.sh records it$/);
+            return true;
+          });
+        } finally {
+          chmodSync(box.root, 0o755);
+        }
+        assert.deepEqual(ledger()[former('2026-10-21')], [2010]);
+        const quiet = await plan(lines);
+        assert.deepEqual([quiet.create, quiet.update, quiet.delete, quiet.blocked], [[], [], [], []]);
+        assert.deepEqual(ledger(), { [p30.key]: [2010], [p31.key]: [2012] });
+        const flipped = await plan([{ ...p30, former: 'shared' }, { ...p31, former: 'primary' }]);
+        assert.deepEqual([flipped.create, flipped.update, flipped.delete, flipped.blocked], [[], [], [], []]);
+      });
     });
   });
 
