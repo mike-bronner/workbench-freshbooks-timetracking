@@ -315,10 +315,16 @@ entry that the ledger or an older tag matches to an entry of the plan as
 billed. That entry of the plan is settled: the push changes and deletes none
 of its FreshBooks entries, and creates nothing for it. Every line that shares
 the time of an invoiced former "General development" entry on its day is
-settled too. Each row shows the date, the repo, the note, the entry ids, the
-id of that former entry after "shares entry" when the row shares one, the
-hours FreshBooks holds and the hours the lines give now. A settled entry
-never blocks the plan.
+settled too. Each row shows the date, the repo, the note, the labels of the
+other lines of the entry after "also", the entry ids, the id of that former
+entry after "shares entry" when the row shares one, the hours FreshBooks holds
+and the hours the lines give now. When the row shares a former entry, its
+FreshBooks hours say "part of entry" and that id, because that entry holds
+the time. Being on an invoice never blocks the plan. A settled entry still
+blocks it, with a "Cannot" line, when one of its FreshBooks entries has no
+boolean billed field or no valid id, or matches more than one entry of the
+plan, or when the ledger records an entry for it that FreshBooks does not
+list.
 
 When the table has a settled section or a line "matched by note only", tell
 Mike above the table, in one sentence, how many entries are settled and how
@@ -341,8 +347,8 @@ Below the sections, these lines sum the plan:
   that the time of each one moves into another entry of its day.
 - "The lines bill" gives the hours and the number of entries per rate, for
   every entry of the plan, new or already in FreshBooks. It leaves out the
-  settled entries and the lines matched by note only, and says how many of
-  each it leaves out.
+  settled entries, the lines matched by note only and the lines that an
+  unrecorded entry may bill, and says how many of each it leaves out.
 - "Duration kept as FreshBooks holds it" names each entry of this plugin that
   no line bills: a former general entry, a tagged entry or a recorded PR or
   issue entry in the repos and range of the lines. Tell Mike that these
@@ -353,8 +359,9 @@ Below the sections, these lines sum the plan:
 - A list shows the entries that FreshBooks already holds unchanged, which the
   push skips. A line "matched by note only" is skipped under its own label,
   and the rate of its entry stays as FreshBooks holds it. A line "may be billed in entry …, which the ledger
-  does not record; not created" names an entry the plan did not create,
-  because an unrecorded entry may bill it. Mention it to Mike in one sentence.
+  does not record; not created" names a line the plan left out of its entry,
+  under its own key, because an unrecorded entry may bill it. The other lines
+  of that entry are still created. Mention it to Mike in one sentence.
 
 The last line is the approval code. A plan whose only change is a deletion
 also has one. When the plan cannot go ahead, the table instead ends with one
@@ -444,8 +451,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/bin/push.sh" --lines '<lines file>' --approve '<code
 `push.sh` builds the plan again, and creates, updates and deletes nothing when
 the code does not match. If it exits with "the approval code does not match",
 FreshBooks, the lines or a flat-rate mark changed since the table. A surplus
-entry that moved to another project, client or start, changed its billable
-flag or went onto an invoice also voids the code. Do not pass
+entry, or the entry its time moves into, that moved to another project,
+client or start, changed its billable flag or went onto an invoice also voids
+the code. Do not pass
 any other code. Run `plan.sh` again, and show the new table as step 5 says,
 with one sentence above it that says the code no longer matched. Ask again in
 this step, in a later turn. When `push.sh` exits with another error that says

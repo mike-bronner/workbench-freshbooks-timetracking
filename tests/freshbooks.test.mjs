@@ -2213,6 +2213,66 @@ describe('freshbooks', () => {
         assert.deepEqual(Object.keys(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries), [issue.key]);
       });
 
+      it('withholds only the shared line that an unrecorded entry may bill, names it by its own key, and creates the issue line it closes with its own time', async () => {
+        const primary = work({ number: 80, active: 2700, date: '2026-10-26', former: 'primary' });
+        const shared = work({ number: 81, issue: 9, active: 2700, date: '2026-10-26', former: 'shared' });
+        const issue = work({ kind: 'issue', number: 9, active: 1800, date: '2026-10-26' });
+        const lines = [primary, shared, issue];
+        server.state.entries.push(held(8001, at('2026-10-26 15:00:00'), 'PR #80: Search', { duration: 3600 }));
+        const result = await plan(lines);
+        assert.deepEqual(result.blocked, []);
+        assert.deepEqual(created(result), [[issue.key, [issue.key], 'hourly', billed([issue]), 'Issue #9: Search', 9]]);
+        assert.notEqual(billed([issue]), billed([shared, issue]));
+        assert.deepEqual(result.skip, [
+          { key: primary.key, label: 'PR #80: Search', rate: 'as stored', existing_id: 8001, via: 'note' },
+          { key: shared.key, label: 'PR #81: Search', rate: 'hourly', existing_id: 8001, reason: 'unrecorded entry' },
+        ]);
+        assert.deepEqual(result.totals, [{ rate: 'hourly', entries: 1, hours: billed([issue]) / 3600 }, { rate: 'flat-rate', entries: 0, hours: 0 }]);
+        const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
+        assert.match(table, /- PR #81: Search `acme\/widgets#81:2026-10-26` \(may be billed in entry 8001, which the ledger does not record; not created, hourly\)/);
+        assert.doesNotMatch(table, /- Issue #9: Search/);
+        assert.match(table, /The lines bill 0\.25 h hourly over 1 entry and 0\.00 h flat-rate over 0 entries: one entry per issue or PR, repo, day and rate\. These totals leave out 1 line matched by note only and 1 line that an unrecorded entry may bill\./);
+        const report = await push(lines, result.approval);
+        assert.deepEqual(report.created.map((c) => c.key), [issue.key]);
+        assert.deepEqual([entryOf(8001).duration, server.puts().length, server.deletes().length], [3600, 0, 0]);
+      });
+
+      it('sweeps a repo whose only line is matched by note only as it sweeps the same repo with a certain line', async () => {
+        const only = work({ number: 5, active: 900, date: '2026-10-10' });
+        updateConfig(configPath, (raw) => {
+          raw.freshbooks.flat_rate_days = { 'acme/widgets': ['2026-10-12'] };
+        });
+        const day = () => [
+          held(5100, only.first_work, 'PR #5: Search'),
+          held(5101, at('2026-10-11 10:00:00'), 'PR #47: Old [wbi:acme/widgets#47:2026-10-11]'),
+          held(5102, at('2026-10-12 10:00:00'), 'General development'),
+          held(5103, at('2026-10-13 10:00:00'), 'PR #48: Done [wbi:acme/widgets#48:2026-10-13]', { billed: true }),
+        ];
+        const rows = (result) => [result.update.map((u) => [u.id, u.key, u.rate, u.via, u.to]), result.kept];
+        writeLedger({ 'acme/widgets:2026-10-12': [5102] });
+        server.state.entries.push(...day());
+        const guessed = await plan([only]);
+        assert.deepEqual(guessed.skip, [{ key: only.key, label: 'PR #5: Search', rate: 'as stored', existing_id: 5100, via: 'note' }]);
+        server.state.entries.length = 0;
+        writeLedger({ 'acme/widgets:2026-10-12': [5102], [only.key]: [5100] });
+        server.state.entries.push(...day());
+        const certain = await plan([only]);
+        assert.deepEqual(certain.skip.map((s) => [s.key, s.existing_id, s.via]), [[only.key, 5100, undefined]]);
+        assert.deepEqual(rows(certain), [
+          [
+            [5101, 'acme/widgets#47:2026-10-11', 'as stored', 'tag', { note: 'PR #47: Old' }],
+            [5102, 'acme/widgets:2026-10-12', 'flat-rate', 'ledger', { service_id: FLAT }],
+          ],
+          [
+            { key: 'acme/widgets#48:2026-10-13', id: 5103, hours: 0.25, reason: 'invoiced' },
+            { key: 'acme/widgets#47:2026-10-11', id: 5101, hours: 0.25, reason: 'no line' },
+            { key: 'acme/widgets:2026-10-12', id: 5102, hours: 0.25, reason: 'no line' },
+          ],
+        ]);
+        assert.deepEqual(rows(guessed), rows(certain));
+        assert.deepEqual([guessed.blocked, certain.blocked], [[], []]);
+      });
+
       it('keeps a plan with no guessed line as it was, with no note on the totals', async () => {
         const lines = [work({ kind: 'issue', number: 36, active: 5400 }), work({ number: 46, issue: 36, active: 900 })];
         server.state.entries.push(held(4603, at('2026-10-19 12:00:00'), 'PR #46: Search, by hand'));
@@ -2277,19 +2337,67 @@ describe('freshbooks', () => {
         assert.deepEqual(JSON.parse(readFileSync(ledgerFile(), 'utf8')).entries['acme/widgets:2026-10-21'], [2010]);
       });
 
+      it('settles a recorded, invoiced former general entry and its shared line when an unrecorded entry carries the label of the primary line', async () => {
+        const p30 = work({ number: 30, active: 2700, date: '2026-10-21', former: 'primary' });
+        const p31 = work({ number: 31, active: 900, date: '2026-10-21', former: 'shared' });
+        writeLedger({ 'acme/widgets:2026-10-21': [2010] });
+        server.state.entries.push(
+          held(2010, at('2026-10-21 15:00:00'), 'General development', { duration: 3600, billed: true }),
+          held(2020, at('2026-10-21 16:00:00'), 'PR #30: Search', { duration: 1800 }),
+        );
+        const result = await untouched([p30, p31, other], [2010, 2020]);
+        assert.deepEqual(settledOf(result), [[p30.key, [2010], [], 1, 0.25], [p31.key, [], [2010], 0, 0.25]]);
+        assert.deepEqual(result.skip, []);
+      });
+
+      it('bills each line of a day with a guessed, a settled and a former general line exactly once', async () => {
+        const date = '2026-10-27';
+        const guess = work({ number: 60, active: 900, date });
+        const invoiced = work({ number: 61, active: 900, date });
+        const primary = work({ number: 62, active: 2700, date, former: 'primary' });
+        const shared = work({ number: 63, active: 900, date, former: 'shared' });
+        const lines = [guess, invoiced, primary, shared];
+        writeLedger({ [invoiced.key]: [6101], [`acme/widgets:${date}`]: [6201] });
+        server.state.entries.push(
+          held(6001, at(`${date} 12:00:00`), 'PR #60: Search'),
+          held(6101, invoiced.first_work, 'PR #61: Search', { billed: true }),
+          held(6201, at(`${date} 15:00:00`), 'PR #62: Search'),
+        );
+        const result = await plan(lines);
+        assert.deepEqual([result.blocked, result.update, result.delete], [[], [], []]);
+        assert.deepEqual(result.create.map((e) => e.keys), [[shared.key]]);
+        assert.deepEqual(result.settled.map((s) => s.keys), [[invoiced.key]]);
+        assert.deepEqual(result.skip.map((s) => [s.key, s.existing_id, s.via]), [[guess.key, 6001, 'note'], [primary.key, 6201, undefined]]);
+        const keys = [...result.create.flatMap((e) => e.keys), ...result.settled.flatMap((s) => s.keys), ...result.skip.map((s) => s.key)];
+        assert.deepEqual([...keys].sort(), lines.map((l) => l.key).sort());
+        assert.deepEqual(result.totals, [{ rate: 'hourly', entries: 2, hours: 0.5 }, { rate: 'flat-rate', entries: 0, hours: 0 }]);
+        const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
+        assert.match(table, /The lines bill 0\.50 h hourly over 2 entries and 0\.00 h flat-rate over 0 entries: one entry per issue or PR, repo, day and rate\. These totals leave out 1 settled entry and 1 line matched by note only\./);
+        const report = await push(lines, result.approval);
+        assert.deepEqual(report.created.map((c) => c.key), [shared.key]);
+        assert.deepEqual([server.puts().length, server.deletes().length], [0, 0]);
+      });
+
       it('lists each settled entry in its own table section and says what the totals leave out', async () => {
         const lines = pair([1102]);
         const table = await cli('plan', '--lines', linesFile(lines), '--format', 'table');
-        assert.match(table, /## Settled entries on an invoice\n\n\| Date \| Repo \| Note \| Entries \| FreshBooks h \| Lines h now \|\n\|---\|---\|---\|---\|---:\|---:\|\n\| 2026-10-19 \| acme\/widgets \| Issue #858: Search \| 1102, 1101 \| 0\.75 \| 0\.50 \|\n/);
+        assert.match(table, /## Settled entries on an invoice\n\n\| Date \| Repo \| Note \| Entries \| FreshBooks h \| Lines h now \|\n\|---\|---\|---\|---\|---:\|---:\|\n\| 2026-10-19 \| acme\/widgets \| Issue #858: Search \(also PR #885: Search\) \| 1102, 1101 \| 0\.75 \| 0\.50 \|\n/);
         assert.match(table, /Settled: 1 entry of the plan, whose time is on an invoice\. The plan changes, deletes and creates nothing for them\. Bill any time worked after the invoice by hand\./);
         assert.match(table, /The lines bill 0\.25 h hourly over 1 entry and 0\.00 h flat-rate over 0 entries: one entry per issue or PR, repo, day and rate\. These totals leave out 1 settled entry\./);
         assert.match(table, /Approval code: [0-9a-f]{16}/);
         assert.doesNotMatch(table, /Cannot /);
         server.state.entries.length = 0;
-        writeLedger({ 'acme/widgets:2026-10-21': [2010] });
-        server.state.entries.push(held(2010, at('2026-10-21 15:00:00'), 'General development', { billed: true }));
-        const shared = await cli('plan', '--lines', linesFile([work({ number: 30, active: 900, date: '2026-10-21', former: 'primary' }), work({ number: 32, active: 900, date: '2026-10-21', former: 'shared' })]), '--format', 'table');
-        assert.match(shared, /\| 2026-10-21 \| acme\/widgets \| PR #32: Search \| none; shares entry 2010 \| 0\.00 \| 0\.25 \|/);
+        writeLedger({ 'acme/widgets:2026-10-21': [2010], 'acme/widgets#31:2026-10-21': [2012] });
+        server.state.entries.push(held(2010, at('2026-10-21 15:00:00'), 'General development', { billed: true }), held(2012, at('2026-10-21 10:00:00'), 'PR #31: Search', { duration: 1800 }));
+        const sharing = [
+          work({ number: 30, active: 900, date: '2026-10-21', former: 'primary' }),
+          work({ number: 31, active: 900, date: '2026-10-21', former: 'shared' }),
+          work({ number: 32, active: 900, date: '2026-10-21', former: 'shared' }),
+        ];
+        const shared = await cli('plan', '--lines', linesFile(sharing), '--format', 'table');
+        assert.match(shared, /\| 2026-10-21 \| acme\/widgets \| PR #31: Search \| 2012; shares entry 2010 \| 0\.50 \+ part of entry 2010 \| 0\.25 \|/);
+        assert.match(shared, /\| 2026-10-21 \| acme\/widgets \| PR #32: Search \| none; shares entry 2010 \| part of entry 2010 \| 0\.25 \|/);
+        assert.doesNotMatch(shared, /\| 0\.00 \| 0\.25 \|/);
         assert.match(shared, /Nothing to create or update\./);
       });
     });
@@ -2501,6 +2609,23 @@ describe('freshbooks', () => {
           await assert.rejects(push(lines, result.approval), /the approval code does not match the current plan; nothing was created, updated or deleted/);
           assert.deepEqual(writes(), []);
           entryOf(972)[field] = before;
+        }
+        const report = await push(lines, result.approval);
+        assert.deepEqual(report.deleted.map((d) => d.id), [972, 973]);
+      });
+
+      it('voids the approval code when the project or the start of an unchanged survivor changes, and sends no call that writes', async () => {
+        const lines = surplusDay();
+        const result = await plan(lines);
+        assert.deepEqual([result.update, result.skip.map((s) => s.existing_id), result.delete.map((d) => d.into)], [[], [971], [971, 971]]);
+        const writes = () => server.state.log.filter((r) => r.method !== 'GET' && r.path.includes('time_entries'));
+        for (const [field, value] of [['project_id', 41], ['started_at', at('2026-10-23 11:00:00')]]) {
+          const before = entryOf(971)[field];
+          entryOf(971)[field] = value;
+          assert.deepEqual({ ...(await plan(lines)), approval: null }, { ...result, approval: null });
+          await assert.rejects(push(lines, result.approval), /the approval code does not match the current plan; nothing was created, updated or deleted/);
+          assert.deepEqual(writes(), []);
+          entryOf(971)[field] = before;
         }
         const report = await push(lines, result.approval);
         assert.deepEqual(report.deleted.map((d) => d.id), [972, 973]);

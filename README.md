@@ -174,10 +174,12 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
    entry that the ledger records or that carries a tag.
 
 - An entry with no match is created.
-- An entry whose lines only share former general time (`former: shared`) is
-  not created, and is named in the table, when an unrecorded entry on the same
-  day and project carries the note of the primary entry, because that entry
-  may bill it.
+- A line that only shares former general time (`former: shared`) is left out
+  of its entry when an unrecorded entry on the same day and project carries
+  the note of the primary entry, because that entry may bill it. The table
+  names it under its own key, and the totals leave it out. The other lines of
+  its entry combine and round as usual. A line that shares an invoiced former
+  general entry is settled instead.
 - A line that step 4 matches is left out of its entry, because the entry it
   matched may already bill it, by hand or as a create whose answer was lost.
   The table skips it as "matched by note only", under its own label. The other
@@ -196,10 +198,11 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
 - An entry that more than one entry of the plan matches blocks the plan with
   a "Cannot" line.
 - The approval code covers each deletion: the entry id, its key, its
-  survivor, the date of its line, its note, hours and service, and the entry
-  as FreshBooks lists it, with its start, client, project, billable flag and
-  `billed` field. A change to any of them between the table and the push
-  voids the code.
+  survivor, the date of its line, its note, hours and service, and both the
+  entry and its survivor as FreshBooks lists them, with their start, client,
+  project, billable flag and `billed` field. A change to any of them between
+  the table and the push voids the code, also when the plan leaves the
+  survivor unchanged.
 - Before any FreshBooks call, `push.sh` refuses the whole plan when a
   deletion:
   - has no valid entry id or key;
@@ -217,8 +220,12 @@ For each entry, `plan.sh` looks for FreshBooks entries in this order:
   deletes none of its entries, and creates nothing for it.
 - Every line that shares the time of an invoiced former general entry on its
   day is settled too, with or without an entry of its own.
-- A settled entry never blocks the plan. The other work of the repo gets its
-  plan and its approval code.
+- Being on an invoice never blocks the plan. The other work of the repo gets
+  its plan and its approval code.
+- A settled entry still blocks the plan when one of its FreshBooks entries
+  has no boolean `billed` field or no valid id, or matches more than one
+  entry of the plan, or when the ledger records an entry for it that
+  FreshBooks does not list.
 - The table lists each settled entry under "Settled entries on an invoice",
   with its date, repo, note and entry ids, the hours FreshBooks holds and the
   hours the lines give now. Time worked after the invoice is billed by hand.
@@ -297,15 +304,17 @@ delete" line per problem:
   change.
 - "Settled entries on an invoice": the date, repo, note and entry ids of each
   settled entry, the entry of a former general day it shares, the hours
-  FreshBooks holds and the hours the lines give now. A "Settled" line counts
-  them.
+  FreshBooks holds and the hours the lines give now. After the note, "also"
+  names the label of every other line of the entry. When the entry shares a
+  former general entry, the FreshBooks hours say "part of entry" and its id,
+  because that entry holds the time. A "Settled" line counts them.
 - Summary lines: "To create" with hourly and flat-rate hours, "To update"
   with the number of each kind of change, "Duration changes" per rate, and
   "To delete" with the number of entries and their hours.
 - "The lines bill" gives the hours and the number of entries per rate, for
   every entry of the plan, new or already in FreshBooks. It leaves out the
-  settled entries and the lines matched by note only, and then says how many
-  of each it leaves out.
+  settled entries, the lines matched by note only and the lines that an
+  unrecorded entry may bill, and then says how many of each it leaves out.
 - The "Duration kept" list and the list of unchanged entries.
 - One approval code that covers each new entry, each update and each
   deletion. A plan whose only change is a deletion has one too. A changed
