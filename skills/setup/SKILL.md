@@ -51,6 +51,9 @@ a question that depends on text written earlier in the same turn:
   in that turn. The login message of step 7 ends its turn too, but the login
   itself wakes you, so it ends with the line that step gives.
 - Write a turn's final message only after every script of the turn has run.
+  The login of step 7 is the one exception. Its approval URL ends its turn
+  while the login still runs, because the login can end only after Mike sees
+  that URL.
 - Ask the question in the next turn. Read Mike's message first. If it asks a
   question, answer it as the final message of that turn, end with the same
   line again, and open no dialog on top of the answer. Otherwise ask the
@@ -238,7 +241,9 @@ try again or stop.
 
 `login.sh` listens on the redirect URI until the callback arrives or 5 minutes
 pass. Mike must see the approval URL while it listens, so the login runs in
-the background, and its URL ends a turn of its own.
+the background, and its URL ends a turn of its own. This step is the one
+exception to the rule that a final message waits until every script of its
+turn has run.
 
 1. Ask: "Start the FreshBooks login now?" with the options "Start the login"
    and "Skip for now". Say in the question text that the login opens the
@@ -271,9 +276,10 @@ the background, and its URL ends a turn of its own.
    - The plain line `Setup goes on by itself when the login ends, within 5
      minutes. You do not need to send a message.`
 
-   The approval URL is no secret. Never show the rest of the output, and never
-   ask for the address the browser lands on after approval, because it holds
-   the login code.
+   The approval URL is no secret. Show nothing else from the output in this
+   message, and never ask for the address the browser lands on after
+   approval, because it holds the login code. The failure questions below
+   still quote the error they read.
 5. Claude Code wakes you when the background command ends. Read its whole
    output then. On success, it holds JSON with `logged_in`, `business_id`,
    `account_id` and the business `name`. Go to step 8. A failure exits with an

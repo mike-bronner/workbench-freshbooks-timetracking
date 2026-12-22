@@ -568,8 +568,8 @@ describe('git-fallback time beside session time', () => {
     };
   };
   const seven = { type: 'issue', number: 7, title: 'Issue 7', url: null, updatedAt: ms('2026-10-14 12:00:00') };
-  const run = (agents, prs, found = prs) => estimate({
-    agents, prs, config: c, range, lookupCommits: () => found,
+  const run = (agents, prs, found = prs, settings = c) => estimate({
+    agents, prs, config: settings, range, lookupCommits: () => found,
     resolveRepo: (cwd) => ({ '/r1': 'acme/one', '/r2': 'acme/two' })[cwd],
     lookupRefs: () => new Map([['acme/one#7', seven]]),
   }).repos.flatMap((r) => r.lines.map((l) => [l.repo, l.date, l.pr ?? l.issue, l.active_seconds, l.source]));
@@ -623,6 +623,11 @@ describe('git-fallback time beside session time', () => {
     assert.deepEqual(by('someone'), []);
     assert.deepEqual(by('MikeBronner'), [['acme/one', '2026-10-14', 3, 900, 'git']]);
     assert.deepEqual(by(null), [['acme/one', '2026-10-14', 3, 900, 'git']]);
+  });
+
+  it('gives git time to a commit in lower case when the configured author is in mixed case', () => {
+    const three = prOn(3, 'b3', [{ t: day('14:00:00'), login: 'mikebronner' }]);
+    assert.deepEqual(run([], [three], [three], config({ authors: ['MikeBronner'] })), [['acme/one', '2026-10-14', 3, 900, 'git']]);
   });
 
   it('lets a commit by another person neither shorten nor extend the lead-in of an author', () => {

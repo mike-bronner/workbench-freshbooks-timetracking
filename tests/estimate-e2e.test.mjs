@@ -156,7 +156,7 @@ describe('estimate over a fixture month', () => {
 });
 
 describe('estimate at the start of a range', () => {
-  it('reads a transcript that ended within one idle gap before the range, so a commit just after it earns no git time', async () => {
+  it('reads a transcript that ended within one idle gap before the range, so a commit just after it earns no git time, and a later one does', async () => {
     const box = sandbox();
     try {
       const widgets = gitRepo(join(box.root, 'code', 'widgets'), 'git@github.com:acme/widgets.git');
@@ -167,9 +167,16 @@ describe('estimate at the start of a range', () => {
       utimesSync(path, lastWrite, lastWrite);
       const configPath = join(box.root, 'config.json');
       writeFileSync(configPath, JSON.stringify(config()));
-      const gh = fakeGh({ prs: [pr({ number: 5, headRefName: 'b5', commits: ['2026-10-01 00:05:00'] })] });
+      const gh = fakeGh({
+        prs: [
+          pr({ number: 5, headRefName: 'b5', commits: ['2026-10-01 00:05:00'] }),
+          pr({ number: 6, headRefName: 'b6', commits: ['2026-10-01 10:00:00'] }),
+        ],
+      });
       const result = JSON.parse(await run(['estimate', '--from', '2026-10-01', '--to', '2026-10-01', '--config', configPath, '--projects-dir', projects], { gh }));
-      assert.deepEqual(result.repos, []);
+      assert.deepEqual(result.repos.flatMap((r) => r.lines.map((l) => [r.repo, l.date, l.pr, l.source, l.active_seconds])), [
+        ['acme/widgets', '2026-10-01', 6, 'git', 900],
+      ]);
     } finally {
       box.cleanup();
     }
