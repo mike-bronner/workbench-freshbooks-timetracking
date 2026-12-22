@@ -1165,6 +1165,47 @@ describe('freshbooks', () => {
         assert.deepEqual(server.puts().map((r) => r.path.split('/').at(-1)), ['601']);
       });
     }
+
+    const ID_FIELDS = ['client_id', 'project_id', 'service_id'];
+
+    for (const [types, listed, returned] of [['strings where it sent numbers', Number, String], ['numbers where it sent strings', String, Number]]) {
+      it(`completes an update whose PUT response returns the unchanged id fields as ${types}`, async () => {
+        const held601 = server.state.entries.find((e) => e.id === 601);
+        for (const field of ID_FIELDS) held601[field] = listed(held601[field]);
+        const { approval } = await plan(lines);
+        const sent = snapshot(601);
+        const response = { ...sent, billable: true, ...Object.fromEntries(ID_FIELDS.map((field) => [field, returned(sent[field])])) };
+        server.state.failures.push({ method: 'PUT', path: '/601', status: 200, body: { time_entry: response } });
+        const report = await push(lines, approval);
+        const put = server.puts().find((r) => r.path.endsWith('/601')).body.time_entry;
+        for (const field of ID_FIELDS) {
+          assert.equal(typeof put[field], typeof listed(1));
+          assert.notEqual(typeof response[field], typeof put[field]);
+          assert.equal(String(response[field]), String(put[field]));
+        }
+        assert.equal(report.failed, null);
+        assert.deepEqual(report.updated.map((u) => u.id), [601, 602]);
+      });
+    }
+
+    for (const field of ID_FIELDS) {
+      for (const [what, value] of [['another value of the other type', (v) => String(v + 1)], ['null', () => null]]) {
+        it(`stops at an update whose PUT response returns the unchanged ${field} as ${what}, as possibly changed`, async () => {
+          const { approval } = await plan(lines);
+          const listed = snapshot(601);
+          assert.equal(typeof listed[field], 'number');
+          server.state.failures.push({ method: 'PUT', path: '/601', status: 200, body: { time_entry: { ...listed, billable: true, [field]: value(listed[field]) } } });
+          await assert.rejects(push(lines, approval), (error) => {
+            assert.deepEqual({ ...error.report.failed, error: null }, { action: 'update', key: lines[0].key, id: 601, changed: 'unknown', error: null });
+            assert.match(error.report.failed.error, new RegExp(`shows entry 601 with a changed ${field}; check FreshBooks before a rerun`));
+            assert.deepEqual(error.report.updated, []);
+            assert.deepEqual(error.report.not_attempted, [lines[1].key]);
+            return true;
+          });
+          assert.deepEqual(server.puts().map((r) => r.path.split('/').at(-1)), ['601']);
+        });
+      }
+    }
   });
 
   describe('correcting tagged entries', () => {
@@ -1593,6 +1634,18 @@ describe('freshbooks', () => {
       assert.deepEqual(result.blocked.map((b) => b.reason), ['entry 870, recorded for acme/widgets:2026-10-23, has no note or a note that holds an internal key, so the plan cannot send it back to FreshBooks as it is']);
       assert.ok(result.update.every((u) => u.id !== 870));
       await assert.rejects(push(lines, 'deadbeefdeadbeef'), /holds an internal key.*nothing was created or updated/);
+      assert.equal(server.puts().length, 0);
+    });
+
+    it('blocks a former general entry to move whose stored note is null, names the entry, and gives no approval code', async () => {
+      entry(870).note = null;
+      assert.deepEqual((await plan(lines)).blocked, []);
+      await flatRate('--mark', DAY);
+      const result = await plan(lines);
+      assert.equal(result.approval, null);
+      assert.deepEqual(result.blocked.map((b) => b.reason), ['entry 870, recorded for acme/widgets:2026-10-23, has no note or a note that holds an internal key, so the plan cannot send it back to FreshBooks as it is']);
+      assert.ok(result.update.every((u) => u.id !== 870));
+      await assert.rejects(push(lines, 'deadbeefdeadbeef'), /entry 870.*has no note.*nothing was created or updated/);
       assert.equal(server.puts().length, 0);
     });
 
