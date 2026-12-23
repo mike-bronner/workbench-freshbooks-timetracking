@@ -71,7 +71,9 @@ fields:
   `rounding_step_hours`, `timezone` and `timezone_follows_system`, when the
   config exists. `timezone` is the zone in use. `timezone_follows_system` is
   true when the config names no zone, so the work day follows the machine,
-  and false when the config pins a zone.
+  and false when the config pins a zone. `rounding_step_error` is there only
+  when the stored rounding step is 0 or not a whole number of minutes. It
+  holds the error that the other scripts refuse to run with.
 - `freshbooks`: `client_id`, `redirect_uri`, `business_id`, `account_id` and
   `mapped_repos`, when the config exists
 - `system_timezone`
@@ -85,7 +87,7 @@ Each step below is either done or missing:
 
 | Step | Done when |
 |---|---|
-| Hour settings (step 4) | `config_exists` is true |
+| Hour settings (step 4) | `config_exists` is true, and `settings.rounding_step_error` is not set |
 | FreshBooks app (step 5) | `freshbooks.client_id` is set |
 | Client secret (step 6) | `client_secret_saved` is true |
 | Login (step 7) | `logged_in` is true, and `business_id` and `account_id` are set |
@@ -119,12 +121,18 @@ names each current value in a short list:
 - Billable minutes per hour of agent time (default 20)
 - Idle gap in minutes, above which a pause does not count (default 15)
 - Rounding step in hours, which each FreshBooks entry rounds up to once the
-  work of one issue or PR on one day is combined (default 0, no step: each
-  entry bills its exact time in whole seconds)
+  work of one issue or PR on one day is combined (default one minute). The
+  step must be a whole number of minutes, because FreshBooks drops the
+  seconds of a duration. Name it in minutes, such as "1 minute" or "15
+  minutes".
 - Timezone that decides the work day (default: follow this machine). When
   `timezone_follows_system` is true, write "follows this machine, now
   `<timezone>`". When it is false, write "pinned to `<timezone>`", and add
   that the work day stays on that zone when the machine moves.
+
+When `settings.rounding_step_error` is set, ask no "Keep these hour
+settings?" question. Tell Mike in one sentence that the stored rounding step
+is not a whole number of minutes, and go on as if he picked "Change some".
 
 If Mike picks "Change some", ask one AskUserQuestion with four questions. Put
 the current value first in each, marked "(current)", and the default second
@@ -132,7 +140,12 @@ when it differs. Other takes any value.
 
 1. Minutes per AI hour: 20, 15, 30.
 2. Idle gap: 15, 10, 30.
-3. Rounding step: 0 (no rounding), 0.25, 0.1.
+3. Rounding step: "1 minute" (pass `0.016666666666666666`), "6 minutes"
+   (pass `0.1`), "15 minutes" (pass `0.25`). Put "(current)" on the
+   current step only when `settings.rounding_step_error` is not set. Tell
+   him that Other takes the step in hours, and only a whole number of
+   minutes, because FreshBooks drops seconds. If `configure.sh` refuses the
+   value, show its error and ask this question again.
 4. Timezone, always with these two options:
    - "Follow this machine": the description names `system_timezone` and says
      that the work day moves with the machine. Mark it "(current)" when

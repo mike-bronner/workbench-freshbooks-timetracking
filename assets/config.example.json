@@ -1,7 +1,7 @@
 {
   "human_minutes_per_ai_hour": 20,
   "idle_gap_minutes": 15,
-  "rounding_step_hours": 0,
+  "rounding_step_hours": 0.016666666666666666,
   "timezone": null,
   "authors": [
     "mikebronner",

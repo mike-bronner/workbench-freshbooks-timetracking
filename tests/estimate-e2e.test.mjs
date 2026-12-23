@@ -182,3 +182,23 @@ describe('estimate at the start of a range', () => {
     }
   });
 });
+
+describe('estimate with a stored rounding step FreshBooks cannot store', () => {
+  it('refuses a step of 0 or of part of a minute before it reads any work, and names the setting and the command that repairs it', async () => {
+    const box = sandbox();
+    try {
+      const configPath = join(box.root, 'config.json');
+      for (const step of [0, 0.025]) {
+        writeFileSync(configPath, JSON.stringify(config({ rounding_step_hours: step })));
+        const gh = fakeGh({ prs: [pr({ number: 5, headRefName: 'b5', commits: ['2026-10-01 10:00:00'] })] });
+        await assert.rejects(
+          run(['estimate', '--from', '2026-10-01', '--to', '2026-10-01', '--config', configPath, '--projects-dir', join(box.root, 'projects')], { gh }),
+          /rounding_step_hours must be a whole number of minutes.*bin\/configure\.sh --rounding-step-hours 0\.016666666666666666/,
+        );
+        assert.deepEqual(gh.calls, []);
+      }
+    } finally {
+      box.cleanup();
+    }
+  });
+});

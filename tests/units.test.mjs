@@ -46,7 +46,7 @@ describe('config', () => {
     const result = normalizeConfig({ authors: ['mikebronner'], timezone: 'America/Phoenix' });
     assert.equal(result.human_minutes_per_ai_hour, 20);
     assert.equal(result.idle_gap_minutes, 15);
-    assert.equal(result.rounding_step_hours, 0);
+    assert.equal(result.rounding_step_hours, 0.016666666666666666);
     assert.equal(result.timezone, 'America/Phoenix');
   });
 
@@ -61,6 +61,10 @@ describe('config', () => {
     ['an idle gap over a day', { authors: ['a'], idle_gap_minutes: 1441 }],
     ['a string rounding step', { authors: ['a'], rounding_step_hours: '0.25' }],
     ['a rounding step of a fraction of a second', { authors: ['a'], rounding_step_hours: 0.0000001 }],
+    ['a zero rounding step', { authors: ['a'], rounding_step_hours: 0 }],
+    ['a rounding step of 90 seconds', { authors: ['a'], rounding_step_hours: 0.025 }],
+    ['a rounding step of 30 seconds', { authors: ['a'], rounding_step_hours: 0.5 / 60 }],
+    ['a rounding step of one minute typed to four places', { authors: ['a'], rounding_step_hours: 0.0167 }],
     ['a negative rounding step', { authors: ['a'], rounding_step_hours: -0.25 }],
     ['a null rounding step', { authors: ['a'], rounding_step_hours: null }],
     ['no authors', { authors: [] }],
@@ -70,6 +74,35 @@ describe('config', () => {
   ]) {
     it(`refuses ${name}`, () => assert.throws(() => normalizeConfig(raw), /^Error: config:/));
   }
+
+  it('accepts a rounding step of whole minutes', () => {
+    for (const step of [0.016666666666666666, 0.1, 0.25, 7 / 60, 31 / 60, 1]) {
+      assert.equal(normalizeConfig({ authors: ['a'], rounding_step_hours: step }).rounding_step_hours, step);
+    }
+  });
+
+  it('names the reason and a working value for one minute and for 15 minutes when it refuses a rounding step', () => {
+    for (const step of [0, 0.025, -0.25]) {
+      assert.throws(() => normalizeConfig({ authors: ['a'], rounding_step_hours: step }), (error) => {
+        assert.match(error.message, new RegExp(`^config: rounding_step_hours must be a whole number of minutes, at least one, because FreshBooks drops the seconds of a duration; got ${step}\\.`));
+        assert.match(error.message, /bin\/configure\.sh --rounding-step-hours 0\.016666666666666666 for one minute, or 0\.25 for 15 minutes$/);
+        return true;
+      });
+    }
+  });
+
+  it('refuses a stored rounding step of 0 or of part of a minute when it loads the file', () => {
+    const box = sandbox();
+    try {
+      for (const step of [0, 0.025]) {
+        const path = join(box.root, `step-${step}.json`);
+        writeFileSync(path, JSON.stringify({ authors: ['a'], rounding_step_hours: step }));
+        assert.throws(() => loadConfig(path), /rounding_step_hours must be a whole number of minutes.*bin\/configure\.sh --rounding-step-hours/);
+      }
+    } finally {
+      box.cleanup();
+    }
+  });
 
   it('refuses a missing or malformed file', () => {
     const box = sandbox();
@@ -93,14 +126,20 @@ describe('hours', () => {
     assert.equal(billableHours(60 * 60000, config({ human_minutes_per_ai_hour: 60, rounding_step_hours: 0.1 })), 1);
   });
 
-  it('bills the exact share in whole seconds when the rounding step is 0', () => {
-    const c = config({ human_minutes_per_ai_hour: 15, rounding_step_hours: 0 });
-    assert.equal(normalizeConfig(c).rounding_step_hours, 0);
+  it('rounds billable hours up to the next whole minute when the step is one minute', () => {
+    const c = config({ human_minutes_per_ai_hour: 15, rounding_step_hours: 0.016666666666666666 });
+    assert.equal(normalizeConfig(c).rounding_step_hours, 1 / 60);
     assert.equal(billableHours(60 * 60000, c), 0.25);
-    assert.equal(billableHours(45 * 60000 + 4000, c) * 3600, 676);
-    assert.equal(billableHours(45 * 60000 + 4001, c) * 3600, 677);
-    assert.equal(billableHours(1000, c) * 3600, 1);
+    assert.equal(Math.round(billableHours(44 * 60000, c) * 3600), 660);
+    assert.equal(Math.round(billableHours(45 * 60000 + 4000, c) * 3600), 720);
+    assert.equal(Math.round(billableHours(1000, c) * 3600), 60);
     assert.equal(billableHours(0, c), 0);
+    for (const step of [1 / 60, 0.1, 0.25]) {
+      for (const ms of [1000, 61000, 2701000, 4079000]) {
+        const seconds = billableHours(ms, config({ rounding_step_hours: step })) * 3600;
+        assert.ok(Math.abs(seconds - Math.round(seconds)) < 1e-6 && Math.round(seconds) % 60 === 0, `${seconds} s at step ${step}`);
+      }
+    }
   });
 
   it('keys PR, issue and branch lines in stable forms', () => {
@@ -468,13 +507,13 @@ describe('attribution of session time that matches no PR', () => {
   });
 
   it('marks a line that took over former time as primary, bills it whole, and prints only the fields the plan reads', () => {
-    const exact = config({ authors: ['mikebronner'], rounding_step_hours: 0 });
+    const exact = config({ authors: ['mikebronner'], rounding_step_hours: 1 / 60 });
     const result = estimate({
       agents: [owned('2026-10-14'), work('2026-10-14')], prs: [prOn(1, 'b1')], config: exact, range, lookupRefs: () => new Map(),
       resolveRepo: () => 'acme/one', lookupCommits: () => [],
     });
-    assert.deepEqual(result.repos[0].lines.map((l) => [l.former, l.billable_hours * 3600]), [['primary', 400]]);
-    assert.equal(result.repos[0].billable_hours * 3600, 400);
+    assert.deepEqual(result.repos[0].lines.map((l) => [l.former, Math.round(l.billable_hours * 3600)]), [['primary', 420]]);
+    assert.equal(Math.round(result.repos[0].billable_hours * 3600), 420);
     assert.deepEqual(Object.keys(result.repos[0].lines[0]).sort(), [
       'active_seconds', 'ai_hours', 'billable_hours', 'date', 'first_work', 'former', 'issue', 'issue_repo', 'key', 'kind', 'label', 'pr', 'repo', 'source', 'url',
     ]);
@@ -483,19 +522,19 @@ describe('attribution of session time that matches no PR', () => {
   });
 
   it('totals the billable hours of a repo in whole seconds', () => {
-    const exact = config({ authors: ['mikebronner'], human_minutes_per_ai_hour: 60, rounding_step_hours: 0 });
+    const exact = config({ authors: ['mikebronner'], human_minutes_per_ai_hour: 60, rounding_step_hours: 1 / 60 });
     const result = estimate({
       agents: [
         agent('a', ['2026-10-14 10:00:00', '2026-10-14 10:00:03'], 'b1'),
         agent('b', ['2026-10-14 11:00:00', '2026-10-14 11:00:48'], 'b2'),
-        agent('c', ['2026-10-14 12:00:00', '2026-10-14 12:00:51'], 'b3'),
+        agent('c', ['2026-10-14 12:00:00', '2026-10-14 12:02:30'], 'b3'),
       ],
       prs: [prOn(1, 'b1'), prOn(2, 'b2'), prOn(3, 'b3')], config: exact, range, lookupRefs: () => new Map(), resolveRepo: () => 'acme/one', lookupCommits: () => [],
     });
     const lines = result.repos[0].lines.map((l) => l.billable_hours);
-    assert.deepEqual(lines.map((h) => h * 3600), [3, 48, 51]);
-    assert.notEqual(lines.reduce((sum, h) => sum + h, 0) * 3600, 102);
-    assert.equal(result.repos[0].billable_hours * 3600, 102);
+    assert.deepEqual(lines.map((h) => h * 3600), [60, 60, 180]);
+    assert.notEqual(lines.reduce((sum, h) => sum + h, 0) * 3600, 300);
+    assert.equal(result.repos[0].billable_hours * 3600, 300);
   });
 
   it('falls back to the PR of that day when GitHub finds no commit', () => {

@@ -80,7 +80,10 @@ turn.
 
 Run `bash "${CLAUDE_PLUGIN_ROOT}/bin/status.sh"`. If `config_exists` or
 `logged_in` is false, or `freshbooks.business_id` is not set, tell Mike to run
-`/workbench-freshbooks-timetracking:setup` first, and stop.
+`/workbench-freshbooks-timetracking:setup` first, and stop. If
+`settings.rounding_step_error` is set, show that error, tell Mike to run
+`/workbench-freshbooks-timetracking:setup` to pick a rounding step of whole
+minutes, because FreshBooks drops the seconds of a duration, and stop.
 
 ## Step 2: Choose the date range
 

@@ -9,6 +9,7 @@ import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { freshbooksSettings, normalizeConfig, updateConfig } from '../lib/config.mjs';
+import { billableHours } from '../lib/estimate.mjs';
 import { apiBase, createClient, pickBusiness, updateTimeEntry } from '../lib/freshbooks/api.mjs';
 import { run } from '../lib/freshbooks/cli.mjs';
 import { ACCESS_TOKEN, CLIENT_SECRET as SECRET_ACCOUNT, REFRESH_TOKEN, SERVICE, systemKeychain } from '../lib/freshbooks/keychain.mjs';
@@ -2046,6 +2047,29 @@ describe('freshbooks', () => {
       assert.deepEqual(created(longer).map((c) => c[3]), [1800]);
     });
 
+    it('plans a whole number of minutes for every entry at each accepted rounding step', async () => {
+      for (const step of [0.016666666666666666, 0.1, 0.25]) {
+        updateConfig(configPath, (raw) => {
+          raw.rounding_step_hours = step;
+        });
+        const hours = { human_minutes_per_ai_hour: 20, rounding_step_hours: step };
+        const timed = (spec) => ({ ...work(spec), billable_hours: billableHours(spec.active * 1000, hours) });
+        const lines = [
+          timed({ kind: 'issue', number: 858, active: 677 }),
+          timed({ number: 885, issue: 858, active: 2023 }),
+          timed({ number: 886, active: 61 }),
+          timed({ number: 887, active: 4079, date: '2026-10-20' }),
+        ];
+        const path = join(box.root, `step-${step}.json`);
+        writeFileSync(path, JSON.stringify({ ...estimateOf(lines), settings: hours }));
+        const result = JSON.parse(await cli('plan', '--lines', path));
+        assert.deepEqual(result.create.map((e) => e.keys.length), [2, 1, 1]);
+        for (const { time_entry: { duration } } of result.create) {
+          assert.ok(duration > 0 && duration % 60 === 0 && duration % Math.round(step * 3600) === 0, `${duration} s at step ${step}`);
+        }
+      }
+    });
+
     it('makes one entry of two PRs that close one issue, and keeps a PR without an issue, another issue and another day apart', async () => {
       const lines = [
         work({ number: 30, issue: 7, active: 600 }),
@@ -2921,8 +2945,8 @@ describe('freshbooks', () => {
       assert.deepEqual(saved.freshbooks, { client_id: 'client-xyz', redirect_uri: 'https://127.0.0.1:9443/cb', business_id: 78, account_id: 'acct9', repos: { 'acme/widgets': MAPPING } });
       await cli('configure', '--timezone', 'system');
       assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).timezone, null);
-      await cli('configure', '--rounding-step-hours', '0');
-      assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).rounding_step_hours, 0);
+      await cli('configure', '--rounding-step-hours', '0.016666666666666666');
+      assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).rounding_step_hours, 1 / 60);
     });
 
     it('refuses a bad value and leaves the config alone', async () => {
@@ -2930,7 +2954,13 @@ describe('freshbooks', () => {
       await assert.rejects(cli('configure'), /at least one setting/);
       await assert.rejects(cli('configure', '--idle-gap-minutes', 'ten'), /--idle-gap-minutes must be a number/);
       await assert.rejects(cli('configure', '--idle-gap-minutes', ' '), /--idle-gap-minutes must be a number/);
-      await assert.rejects(cli('configure', '--rounding-step-hours=-1'), /rounding_step_hours must be 0 or a positive number/);
+      for (const step of ['0', '-1', '0.025', '0.0167', '0.016667']) {
+        await assert.rejects(cli('configure', `--rounding-step-hours=${step}`), (error) => {
+          assert.match(error.message, /rounding_step_hours must be a whole number of minutes, at least one, because FreshBooks drops the seconds of a duration/);
+          assert.match(error.message, /--rounding-step-hours 0\.016666666666666666 for one minute, or 0\.25 for 15 minutes/);
+          return true;
+        });
+      }
       await assert.rejects(cli('configure', '--timezone', 'Mars/Base'), /not a valid IANA zone/);
       await assert.rejects(cli('configure', '--client-id', 'two words'), /--client-id must be one word/);
       await assert.rejects(cli('configure', '--business-id', 'abc'), /--business-id must be a positive integer/);
@@ -2967,6 +2997,31 @@ describe('freshbooks', () => {
         delete raw.timezone;
       });
       assert.equal(JSON.parse(await cli('status')).settings.timezone_follows_system, true);
+    });
+
+    it('refuses to plan or push on a stored rounding step FreshBooks cannot store, reports it in the status, and lets configure repair it', async () => {
+      const lines = [line({ date: '2026-10-14', pr: 12 })];
+      const { approval } = await plan(lines);
+      for (const step of [0, 0.025, 0.0167]) {
+        server.state.log.length = 0;
+        const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+        writeFileSync(configPath, JSON.stringify({ ...raw, rounding_step_hours: step }));
+        const stored = readFileSync(configPath, 'utf8');
+        const repair = /rounding_step_hours must be a whole number of minutes.*bin\/configure\.sh --rounding-step-hours 0\.016666666666666666/;
+        await assert.rejects(cli('plan', '--lines', linesFile(lines)), repair);
+        await assert.rejects(cli('push', '--lines', linesFile(lines), '--approve', approval), repair);
+        assert.deepEqual(server.state.log, []);
+        const { settings } = JSON.parse(await cli('status'));
+        assert.equal(settings.rounding_step_hours, step);
+        assert.match(settings.rounding_step_error, repair);
+        assert.equal(settings.human_minutes_per_ai_hour, 20);
+        await assert.rejects(cli('configure', '--timezone', 'UTC'), repair);
+        assert.equal(readFileSync(configPath, 'utf8'), stored);
+        await cli('configure', '--rounding-step-hours', '0.25');
+        assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).rounding_step_hours, 0.25);
+        assert.equal(JSON.parse(await cli('status')).settings.rounding_step_error, undefined);
+      }
+      assert.equal((await planAndPush(lines)).created.length, 1);
     });
 
     it('reports a missing config, a missing secret and no login', async () => {

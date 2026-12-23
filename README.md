@@ -42,7 +42,7 @@ secrets either.
 |---|---|---|
 | `human_minutes_per_ai_hour` | 20 | Billable minutes per hour of active agent time |
 | `idle_gap_minutes` | 15 | A gap between two messages above this is idle and not counted |
-| `rounding_step_hours` | 0 | Each line, and each entry that combines several lines, rounds up to a multiple of this. 0 sets no step: each bills its exact time, rounded up to the next whole second |
+| `rounding_step_hours` | one minute, stored as `0.016666666666666666` | Each line, and each entry that combines several lines, rounds up to a multiple of this. It must be a whole number of minutes, at least one, because FreshBooks drops the seconds of a duration: `0.016666666666666666` is one minute, `0.1` is 6 minutes, `0.25` is 15 minutes |
 | `timezone` | system zone | IANA zone that decides the work day |
 | `authors` | required | GitHub logins whose PRs are billable; Apps as `slug[bot]` |
 | `freshbooks.client_id` | none | Client id of the FreshBooks app |
@@ -145,7 +145,7 @@ bin/push.sh --lines lines.json --approve <code>
   different rates stay in separate entries.
 - An entry of one line bills that line's `billable_hours`. An entry of several
   lines bills their summed active time times the ratio, rounded up once to
-  `rounding_step_hours`, or to the next whole second when the step is 0.
+  `rounding_step_hours`.
 - The entry takes the key and the label of the line with the most active
   time. On a tie a PR line wins, then the lowest key. Its `started_at` is the
   earliest first work of its lines. It counts as session time when any of its
@@ -385,12 +385,18 @@ delete" line per problem:
 - Active time is the sum of the gaps between consecutive messages of one agent.
   A gap above the idle limit counts as zero.
 - Time splits at local midnight, and only days inside the range count.
-- Billable hours are active hours times the ratio. With a rounding step of 0
-  they are exact to the second, because FreshBooks stores a duration in whole
-  seconds: each line rounds up to the next whole second, and only an invoice
-  total carries any further rounding. A step above 0 rounds each line up to a
-  multiple of the step. `plan.sh` rounds an entry that combines several lines
-  once, from their summed active time, never by adding their rounded hours.
+- Billable hours are active hours times the ratio, and each line rounds up to
+  a multiple of the rounding step. The step is a whole number of minutes,
+  because FreshBooks keeps a duration in whole minutes and drops its seconds.
+  A push that sent seconds would find another duration stored than it sent,
+  and stop. `plan.sh` rounds an entry that combines several lines once, from
+  their summed active time, never by adding their rounded hours.
+- The estimate, the plan and the push refuse a config whose step is 0 or not
+  a whole number of minutes, before any call to FreshBooks. The error names
+  the command that repairs it, such as
+  `bin/configure.sh --rounding-step-hours 0.016666666666666666` for one
+  minute. `status.sh` still runs, and shows the error as
+  `settings.rounding_step_error`.
 
 ## How time finds its line
 
